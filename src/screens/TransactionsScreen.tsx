@@ -240,7 +240,16 @@ export default function TransactionsScreen() {
                         <Text style={styles.categorySymbol}>•</Text>
                       </View>
                       <View style={styles.txInfo}>
-                        <Text style={styles.txTitle}>{tx.title}</Text>
+                        <View style={styles.txTitleRow}>
+                          <Text style={styles.txTitle}>{tx.title}</Text>
+                          {tx.installmentTotal && tx.installmentTotal > 1 ? (
+                            <View style={styles.instBadge}>
+                              <Text style={styles.instBadgeText}>
+                                {tx.installmentNumber || 1}/{tx.installmentTotal}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                         <Text style={styles.txTime}>
                           {tx.bankName} {accName ? `• ${accName}` : ''} • {tx.timeFormatted}
                         </Text>
@@ -374,6 +383,16 @@ const styles = StyleSheet.create({
   },
   txLeft: { flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 },
   txInfo: { flex: 1 },
+  txTitleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  instBadge: {
+    backgroundColor: Colors.primaryMuted,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+  },
+  instBadgeText: { color: Colors.primary, fontSize: 10, fontWeight: '800' },
   categorySquircle: {
     width: 38,
     height: 38,

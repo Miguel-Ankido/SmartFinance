@@ -1,4 +1,4 @@
-import { parseNotification } from '../src/services/parser';
+import { parseNotification, parseNotificationDetailed } from '../src/services/parser';
 
 describe('parseNotification', () => {
   it('parses an approved Nubank purchase and infers category', () => {
@@ -190,6 +190,229 @@ describe('parseNotification', () => {
           'Indique um amigo e concorra a prêmios exclusivos neste mês.',
         ),
       ).toBeNull();
+    });
+  });
+
+  describe('Real-world bank variations, new banks, NFC wallets & declined filtering', () => {
+    it('parses modern Nubank notifications with aprovada in title, "Você transferiu", and unnamed incoming Pix', () => {
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra no crédito aprovada',
+          'Compra de R$ 128,40 em AMAZON BR final 4321.',
+        ),
+      ).toMatchObject({
+        amount: 128.4,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'AMAZON BR',
+        bankName: 'Nubank',
+        category: 'shopping',
+      });
+
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Transferência enviada',
+          'Você transferiu R$ 210,00 para João Pedro.',
+        ),
+      ).toMatchObject({
+        amount: 210,
+        type: 'EXPENSE',
+        paymentMethod: 'PIX',
+        merchant: 'João Pedro',
+        bankName: 'Nubank',
+      });
+
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Transferência recebida',
+          'Você recebeu um Pix de R$ 350,00',
+        ),
+      ).toMatchObject({
+        amount: 350,
+        type: 'INCOME',
+        paymentMethod: 'PIX',
+        bankName: 'Nubank',
+        category: 'salary',
+      });
+    });
+
+    it('parses Itaú, Banco do Brasil, Santander (new packages), Bradesco, Caixa, C6, Mercado Pago and PagBank', () => {
+      expect(
+        parseNotification(
+          'com.itau',
+          'Itaú',
+          'Compra aprovada no crédito de R$ 89,90 em Uber Trip',
+        ),
+      ).toMatchObject({
+        amount: 89.9,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Uber Trip',
+        bankName: 'Itaú',
+        category: 'transport',
+      });
+
+      expect(
+        parseNotification(
+          'br.com.bb.android',
+          'BB',
+          'Compra no débito de R$ 32,00 em Padaria Pão Quente',
+        ),
+      ).toMatchObject({
+        amount: 32,
+        type: 'EXPENSE',
+        paymentMethod: 'DEBIT',
+        bankName: 'Banco do Brasil',
+        category: 'food',
+      });
+
+      expect(
+        parseNotification(
+          'com.santander.app',
+          'Santander',
+          'Pix enviado no valor de R$ 140,00 para Maria Souza',
+        ),
+      ).toMatchObject({
+        amount: 140,
+        type: 'EXPENSE',
+        paymentMethod: 'PIX',
+        merchant: 'Maria Souza',
+        bankName: 'Santander',
+      });
+
+      expect(
+        parseNotification(
+          'br.com.santander.way',
+          'Santander Way',
+          'Compra aprovada no crédito de R$ 200,00 em Drogasil',
+        ),
+      ).toMatchObject({
+        amount: 200,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        bankName: 'Santander',
+        category: 'shopping',
+      });
+
+      expect(
+        parseNotification(
+          'com.bradesco',
+          'Bradesco',
+          'Você recebeu um Pix de R$ 500,00 de Empresa LTDA',
+        ),
+      ).toMatchObject({
+        amount: 500,
+        type: 'INCOME',
+        paymentMethod: 'PIX',
+        merchant: 'Empresa LTDA',
+        bankName: 'Bradesco',
+      });
+
+      expect(
+        parseNotification(
+          'br.com.gabba.Caixa',
+          'CAIXA',
+          'Pagamento Pix realizado de R$ 75,00 para Enel',
+        ),
+      ).toMatchObject({
+        amount: 75,
+        type: 'EXPENSE',
+        paymentMethod: 'PIX',
+        bankName: 'Caixa',
+        category: 'bills',
+      });
+
+      expect(
+        parseNotification(
+          'com.c6bank.app',
+          'C6 Bank',
+          'Compra no crédito de R$ 55,00 em iFood aprovada',
+        ),
+      ).toMatchObject({
+        amount: 55,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        bankName: 'C6 Bank',
+        category: 'food',
+      });
+
+      expect(
+        parseNotification(
+          'com.mercadopago.wallet',
+          'Mercado Pago',
+          'Você pagou R$ 99,00 para Shopee',
+        ),
+      ).toMatchObject({
+        amount: 99,
+        type: 'EXPENSE',
+        bankName: 'Mercado Pago',
+        category: 'shopping',
+      });
+
+      expect(
+        parseNotification(
+          'br.com.uol.ps.myaccount',
+          'PagBank',
+          'Pix recebido de R$ 1.250,50 de Cliente',
+        ),
+      ).toMatchObject({
+        amount: 1250.5,
+        type: 'INCOME',
+        paymentMethod: 'PIX',
+        bankName: 'PagBank',
+      });
+    });
+
+    it('parses Google Wallet and Samsung Wallet NFC transactions', () => {
+      expect(
+        parseNotification(
+          'com.google.android.apps.walletnfcrel',
+          'Mercado Bom Preço',
+          'R$ 42,50 com Visa ****1234',
+        ),
+      ).toMatchObject({
+        amount: 42.5,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Mercado Bom Preço',
+        bankName: 'Google Wallet',
+        category: 'food',
+      });
+
+      expect(
+        parseNotification(
+          'com.samsung.android.spay',
+          'Cafeteria Express',
+          'Compra de R$ 19,50 realizada com sucesso',
+        ),
+      ).toMatchObject({
+        amount: 19.5,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Cafeteria Express',
+        bankName: 'Samsung Wallet',
+      });
+    });
+
+    it('blocks declined/insufficient-balance notifications and reports diagnostics', () => {
+      const declined = parseNotificationDetailed(
+        'com.nu.production',
+        'Compra negada',
+        'Compra de R$ 120,00 em Loja X negada por saldo insuficiente.',
+      );
+      expect(declined.transaction).toBeNull();
+      expect(declined.status).toBe('IGNORED_DECLINED');
+
+      const unsupported = parseNotificationDetailed(
+        'com.whatsapp',
+        'João',
+        'Me faz um pix de R$ 50,00',
+      );
+      expect(unsupported.transaction).toBeNull();
+      expect(unsupported.status).toBe('IGNORED_UNSUPPORTED_PACKAGE');
     });
   });
 });

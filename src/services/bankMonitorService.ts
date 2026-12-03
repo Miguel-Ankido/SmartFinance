@@ -15,6 +15,7 @@ export const SUPPORTED_BANKS: Omit<MonitoredBank, 'isEnabled'>[] = [
     id: 'picpay',
     name: 'PicPay',
     packageName: 'com.picpay',
+    aliasPackages: ['com.picpay.business'],
     color: '#11C76F',
   },
   {
@@ -27,19 +28,71 @@ export const SUPPORTED_BANKS: Omit<MonitoredBank, 'isEnabled'>[] = [
     id: 'itau',
     name: 'Itaú',
     packageName: 'com.itau',
+    aliasPackages: [
+      'com.itau.pers',
+      'com.itaucard.activity',
+      'com.itau.iti',
+      'com.itau.empresas',
+    ],
     color: '#EC7000',
   },
   {
     id: 'bb',
     name: 'Banco do Brasil',
     packageName: 'br.com.bb.android',
+    aliasPackages: ['br.com.bb.ourocard'],
     color: '#F8D117',
   },
   {
     id: 'santander',
     name: 'Santander',
     packageName: 'br.com.santander.usuario',
+    aliasPackages: ['com.santander.app', 'br.com.santander.way'],
     color: '#CC0000',
+  },
+  {
+    id: 'bradesco',
+    name: 'Bradesco',
+    packageName: 'com.bradesco',
+    aliasPackages: ['br.com.bradesco.cartoes', 'br.com.bradesco.next'],
+    color: '#CC092F',
+  },
+  {
+    id: 'caixa',
+    name: 'Caixa',
+    packageName: 'br.com.gabba.Caixa',
+    aliasPackages: ['br.com.caixa.tem', 'br.com.caixa.cartoes'],
+    color: '#0066B3',
+  },
+  {
+    id: 'c6',
+    name: 'C6 Bank',
+    packageName: 'com.c6bank.app',
+    color: '#242424',
+  },
+  {
+    id: 'mercadopago',
+    name: 'Mercado Pago',
+    packageName: 'com.mercadopago.wallet',
+    color: '#009EE3',
+  },
+  {
+    id: 'pagbank',
+    name: 'PagBank',
+    packageName: 'br.com.uol.ps.myaccount',
+    color: '#00A868',
+  },
+  {
+    id: 'google_wallet',
+    name: 'Google Wallet',
+    packageName: 'com.google.android.apps.walletnfcrel',
+    color: '#4285F4',
+  },
+  {
+    id: 'samsung_wallet',
+    name: 'Samsung Wallet',
+    packageName: 'com.samsung.android.spay',
+    color: '#1428A0',
   },
 ];
 
@@ -49,6 +102,27 @@ export const ADB_SHELL_BANK: Omit<MonitoredBank, 'isEnabled'> = {
   packageName: 'com.android.shell',
   color: '#4CAF50',
 };
+
+/**
+ * Expande todos os pacotes principais e aliases dos bancos habilitados (sem duplicatas).
+ */
+export function collectActivePackages(banks: MonitoredBank[]): string[] {
+  const pkgSet = new Set<string>();
+  banks.forEach(bank => {
+    if (!bank.isEnabled) {
+      return;
+    }
+    if (bank.packageName) {
+      pkgSet.add(bank.packageName);
+    }
+    bank.aliasPackages?.forEach(alias => {
+      if (alias) {
+        pkgSet.add(alias);
+      }
+    });
+  });
+  return Array.from(pkgSet);
+}
 
 /**
  * Retorna a lista completa de bancos disponíveis para o usuário.
@@ -99,14 +173,12 @@ export async function saveAndSyncMonitoredBanks(
   banks: MonitoredBank[],
 ): Promise<string[]> {
   const preferences: Record<string, boolean> = {};
-  const activePackages: string[] = [];
 
   banks.forEach(bank => {
     preferences[bank.packageName] = bank.isEnabled;
-    if (bank.isEnabled) {
-      activePackages.push(bank.packageName);
-    }
   });
+
+  const activePackages = collectActivePackages(banks);
 
   try {
     await AsyncStorage.setItem(
@@ -140,9 +212,7 @@ export async function loadAndSyncMonitoredBanks(
   }
 
   const banks = getAvailableBanks(isAdmin, savedPreferences);
-  const activePackages = banks
-    .filter(bank => bank.isEnabled)
-    .map(bank => bank.packageName);
+  const activePackages = collectActivePackages(banks);
 
   await sendMonitoredPackagesToNative(activePackages);
   return banks;

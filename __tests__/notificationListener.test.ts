@@ -25,6 +25,36 @@ describe('createCapturedBankTransaction', () => {
     expect(transaction).not.toHaveProperty('title');
   });
 
+  it('preserves PIX and DEBIT payment methods on captured transactions', () => {
+    const pixTx = createCapturedBankTransaction('user-123', {
+      packageName: 'com.santander.app',
+      title: 'Santander',
+      text: 'Você recebeu um Pix de R$ 200,00 de Maria',
+    });
+    expect(pixTx).toEqual(
+      expect.objectContaining({
+        type: 'INCOME',
+        payment_method: 'PIX',
+        bankName: 'Santander',
+        amount: 200,
+      }),
+    );
+
+    const debitTx = createCapturedBankTransaction('user-123', {
+      packageName: 'com.itau',
+      title: 'Itaú',
+      text: 'Compra aprovada no débito de R$ 35,50 em Padaria Central',
+    });
+    expect(debitTx).toEqual(
+      expect.objectContaining({
+        type: 'EXPENSE',
+        payment_method: 'DEBIT',
+        bankName: 'Itaú',
+        amount: 35.5,
+      }),
+    );
+  });
+
   it('discards notifications containing security credentials', () => {
     const transaction = createCapturedBankTransaction('user-123', {
       packageName: 'com.nu.production',

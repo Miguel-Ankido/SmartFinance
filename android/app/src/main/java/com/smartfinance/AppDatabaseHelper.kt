@@ -27,7 +27,7 @@ class AppDatabaseHelper(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "syncpay_local.db"
-        private const val DATABASE_VERSION = 3
+        private const val DATABASE_VERSION = 5
 
         private const val TABLE_USERS = "users"
         private const val TABLE_ACCOUNTS = "accounts"
@@ -35,7 +35,10 @@ class AppDatabaseHelper(context: Context) :
         private const val TABLE_TRANSACTIONS = "transactions"
         private const val TABLE_BUDGETS = "budgets"
         private const val TABLE_MONITORED_BANKS = "monitored_banks"
+        private const val TABLE_PENDING_NOTIFICATIONS = "pending_notifications"
+        private const val TABLE_NOTIFICATION_LOGS = "notification_logs"
 
+        private const val MAX_NOTIFICATION_LOGS = 100
         private const val BANK_DESCRIPTION_PREFIX = "[bank="
 
         private val DEFAULT_BANKS = listOf(
@@ -45,6 +48,13 @@ class AppDatabaseHelper(context: Context) :
             BankDefinition("itau", "Itaú", "com.itau", "#EC7000"),
             BankDefinition("bb", "Banco do Brasil", "br.com.bb.android", "#F8D117"),
             BankDefinition("santander", "Santander", "br.com.santander.usuario", "#CC0000"),
+            BankDefinition("bradesco", "Bradesco", "com.bradesco", "#CC092F"),
+            BankDefinition("caixa", "Caixa", "br.com.gabba.Caixa", "#0066B3"),
+            BankDefinition("c6", "C6 Bank", "com.c6bank.app", "#242424"),
+            BankDefinition("mercadopago", "Mercado Pago", "com.mercadopago.wallet", "#009EE3"),
+            BankDefinition("pagbank", "PagBank", "br.com.uol.ps.myaccount", "#00A868"),
+            BankDefinition("google_wallet", "Google Wallet", "com.google.android.apps.walletnfcrel", "#4285F4"),
+            BankDefinition("samsung_wallet", "Samsung Wallet", "com.samsung.android.spay", "#1428A0"),
         )
 
         @Volatile
@@ -63,13 +73,37 @@ class AppDatabaseHelper(context: Context) :
         }
     }
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         createSchema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 3) {
+        if (oldVersion < 5) {
             createSchema(db)
+            addColumnIfMissing(db, TABLE_TRANSACTIONS, "installment_group_id", "TEXT")
+            addColumnIfMissing(db, TABLE_TRANSACTIONS, "installment_number", "INTEGER")
+            addColumnIfMissing(db, TABLE_TRANSACTIONS, "installment_total", "INTEGER")
+            addColumnIfMissing(db, TABLE_TRANSACTIONS, "installment_total_amount", "REAL")
+        }
+    }
+
+    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) {
+                    existing.add(cursor.getString(nameIdx))
+                }
+            }
+        }
+        if (!existing.contains(column)) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
         }
     }
 
@@ -134,6 +168,10 @@ class AppDatabaseHelper(context: Context) :
                 description TEXT,
                 date TEXT NOT NULL,
                 is_business INTEGER DEFAULT 0,
+                installment_group_id TEXT,
+                installment_number INTEGER,
+                installment_total INTEGER,
+                installment_total_amount REAL,
                 synced_at TEXT,
                 updated_at TEXT NOT NULL,
                 is_deleted INTEGER DEFAULT 0
@@ -163,8 +201,48 @@ class AppDatabaseHelper(context: Context) :
             """.trimIndent(),
         )
         db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_PENDING_NOTIFICATIONS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                package_name TEXT NOT NULL,
+                original_package_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                post_time INTEGER NOT NULL,
+                notification_key TEXT,
+                log_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                created_at TEXT NOT NULL
+            );
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_NOTIFICATION_LOGS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                package_name TEXT NOT NULL,
+                resolved_package_name TEXT,
+                title TEXT NOT NULL,
+                text TEXT NOT NULL,
+                post_time INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                reason TEXT,
+                parsed_summary TEXT,
+                created_at TEXT NOT NULL
+            );
+            """.trimIndent(),
+        )
+        db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_transactions_user_date " +
                 "ON $TABLE_TRANSACTIONS(user_id, date DESC)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_pending_notifications_time " +
+                "ON $TABLE_PENDING_NOTIFICATIONS(post_time ASC)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_notification_logs_id " +
+                "ON $TABLE_NOTIFICATION_LOGS(id DESC)",
         )
     }
 
@@ -181,9 +259,15 @@ class AppDatabaseHelper(context: Context) :
         timeFormatted: String,
         dateFormatted: String,
         accountId: String? = null,
+        paymentMethod: String = "PIX",
+        installmentGroupId: String? = null,
+        installmentNumber: Int? = null,
+        installmentTotal: Int? = null,
+        installmentTotalAmount: Double? = null,
     ): Boolean {
         val targetUserId = userId ?: getActiveUserId() ?: "guest"
         val now = currentIsoTimestamp()
+        val resolvedPaymentMethod = if (paymentMethod.isBlank()) "PIX" else paymentMethod
         val values = ContentValues().apply {
             put("id", id)
             put("user_id", targetUserId)
@@ -195,11 +279,15 @@ class AppDatabaseHelper(context: Context) :
             put("category_id", category)
             put("amount", amount)
             put("type", type)
-            put("payment_method", "PIX")
+            put("payment_method", resolvedPaymentMethod)
             put("merchant", title)
             put("description", formatDescription(bankName, note))
             put("date", formatIsoDate(Date(timestamp.coerceAtLeast(0))))
             put("is_business", 0)
+            if (!installmentGroupId.isNullOrBlank()) put("installment_group_id", installmentGroupId) else putNull("installment_group_id")
+            if (installmentNumber != null && installmentNumber > 0) put("installment_number", installmentNumber) else putNull("installment_number")
+            if (installmentTotal != null && installmentTotal > 0) put("installment_total", installmentTotal) else putNull("installment_total")
+            if (installmentTotalAmount != null && installmentTotalAmount > 0.0) put("installment_total_amount", installmentTotalAmount) else putNull("installment_total_amount")
             putNull("synced_at")
             put("updated_at", now)
             put("is_deleted", 0)
@@ -318,16 +406,32 @@ class AppDatabaseHelper(context: Context) :
     }
 
     fun getTransactionsForUser(userId: String?): WritableArray {
+        val targetUserId = userId ?: getActiveUserId() ?: return Arguments.createArray()
+        return queryTransactions(
+            whereClause = "user_id = ? AND is_deleted = 0",
+            whereArgs = arrayOf(targetUserId),
+        )
+    }
+
+    fun getUnsyncedTransactionsForUser(userId: String?): WritableArray {
+        val targetUserId = userId ?: getActiveUserId() ?: return Arguments.createArray()
+        return queryTransactions(
+            whereClause = "user_id = ? AND synced_at IS NULL AND is_deleted = 0",
+            whereArgs = arrayOf(targetUserId),
+        )
+    }
+
+    private fun queryTransactions(whereClause: String, whereArgs: Array<String>): WritableArray {
         val transactions = Arguments.createArray()
-        val targetUserId = userId ?: getActiveUserId() ?: return transactions
         val cursor = readableDatabase.rawQuery(
             """
-            SELECT id, user_id, account_id, category_id, amount, type, merchant, description, date
+            SELECT id, user_id, account_id, category_id, amount, type, payment_method, merchant, description, date,
+                   installment_group_id, installment_number, installment_total, installment_total_amount
             FROM $TABLE_TRANSACTIONS
-            WHERE user_id = ? AND is_deleted = 0
+            WHERE $whereClause
             ORDER BY date DESC
             """.trimIndent(),
-            arrayOf(targetUserId),
+            whereArgs,
         )
 
         cursor.use {
@@ -337,9 +441,14 @@ class AppDatabaseHelper(context: Context) :
             val categoryIndex = it.getColumnIndexOrThrow("category_id")
             val amountIndex = it.getColumnIndexOrThrow("amount")
             val typeIndex = it.getColumnIndexOrThrow("type")
+            val paymentMethodIndex = it.getColumnIndexOrThrow("payment_method")
             val merchantIndex = it.getColumnIndexOrThrow("merchant")
             val descriptionIndex = it.getColumnIndexOrThrow("description")
             val dateIndex = it.getColumnIndexOrThrow("date")
+            val instGroupIdx = it.getColumnIndexOrThrow("installment_group_id")
+            val instNumIdx = it.getColumnIndexOrThrow("installment_number")
+            val instTotalIdx = it.getColumnIndexOrThrow("installment_total")
+            val instTotalAmtIdx = it.getColumnIndexOrThrow("installment_total_amount")
 
             while (it.moveToNext()) {
                 val date = it.getString(dateIndex) ?: currentIsoTimestamp()
@@ -347,6 +456,11 @@ class AppDatabaseHelper(context: Context) :
                 val description = it.getString(descriptionIndex) ?: ""
                 val occurredAt = Date(timestamp)
                 val accountId = if (it.isNull(accountIdIndex)) null else it.getString(accountIdIndex)
+                val paymentMethod = it.getString(paymentMethodIndex) ?: "PIX"
+                val instGroupId = if (it.isNull(instGroupIdx)) null else it.getString(instGroupIdx)
+                val instNum = if (it.isNull(instNumIdx)) null else it.getInt(instNumIdx)
+                val instTotal = if (it.isNull(instTotalIdx)) null else it.getInt(instTotalIdx)
+                val instTotalAmt = if (it.isNull(instTotalAmtIdx)) null else it.getDouble(instTotalAmtIdx)
 
                 transactions.pushMap(
                     Arguments.createMap().apply {
@@ -359,9 +473,14 @@ class AppDatabaseHelper(context: Context) :
                         putString("title", it.getString(merchantIndex) ?: "Transaction")
                         putDouble("amount", it.getDouble(amountIndex))
                         putString("type", it.getString(typeIndex))
+                        putString("paymentMethod", paymentMethod)
                         putString("category", it.getString(categoryIndex) ?: "others")
                         putString("bankName", extractBankName(description))
                         putString("note", extractUserNote(description))
+                        if (!instGroupId.isNullOrBlank()) putString("installmentGroupId", instGroupId)
+                        if (instNum != null && instNum > 0) putInt("installmentNumber", instNum)
+                        if (instTotal != null && instTotal > 0) putInt("installmentTotal", instTotal)
+                        if (instTotalAmt != null && instTotalAmt > 0.0) putDouble("installmentTotalAmount", instTotalAmt)
                         putDouble("timestamp", timestamp.toDouble())
                         putString("timeFormatted", formatTime(occurredAt))
                         putString("dateFormatted", formatDisplayDate(occurredAt))
@@ -371,6 +490,201 @@ class AppDatabaseHelper(context: Context) :
             }
         }
         return transactions
+    }
+
+    // --- PENDING NOTIFICATIONS QUEUE & LOGS ---
+    fun enqueuePendingNotification(
+        packageName: String,
+        originalPackageName: String,
+        title: String,
+        text: String,
+        postTime: Long,
+        notificationKey: String?,
+        logId: Long?,
+    ): Long {
+        val values = ContentValues().apply {
+            put("package_name", packageName)
+            put("original_package_name", originalPackageName)
+            put("title", title)
+            put("text", text)
+            put("post_time", postTime)
+            if (notificationKey != null) put("notification_key", notificationKey) else putNull("notification_key")
+            if (logId != null && logId > 0) put("log_id", logId) else putNull("log_id")
+            put("status", "PENDING")
+            put("created_at", currentIsoTimestamp())
+        }
+        return writableDatabase.insert(TABLE_PENDING_NOTIFICATIONS, null, values)
+    }
+
+    fun getPendingNotifications(limit: Int = 50): WritableArray {
+        val result = Arguments.createArray()
+        val safeLimit = limit.coerceIn(1, 200)
+        val cursor = readableDatabase.rawQuery(
+            """
+            SELECT id, package_name, original_package_name, title, text, post_time, notification_key, log_id, status, created_at
+            FROM $TABLE_PENDING_NOTIFICATIONS
+            ORDER BY post_time ASC, id ASC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(safeLimit.toString()),
+        )
+        cursor.use {
+            val idIdx = it.getColumnIndexOrThrow("id")
+            val pkgIdx = it.getColumnIndexOrThrow("package_name")
+            val origPkgIdx = it.getColumnIndexOrThrow("original_package_name")
+            val titleIdx = it.getColumnIndexOrThrow("title")
+            val textIdx = it.getColumnIndexOrThrow("text")
+            val postTimeIdx = it.getColumnIndexOrThrow("post_time")
+            val keyIdx = it.getColumnIndexOrThrow("notification_key")
+            val logIdIdx = it.getColumnIndexOrThrow("log_id")
+            val statusIdx = it.getColumnIndexOrThrow("status")
+            val createdAtIdx = it.getColumnIndexOrThrow("created_at")
+
+            while (it.moveToNext()) {
+                result.pushMap(
+                    Arguments.createMap().apply {
+                        putDouble("id", it.getLong(idIdx).toDouble())
+                        putString("packageName", it.getString(pkgIdx))
+                        putString("originalPackageName", it.getString(origPkgIdx))
+                        putString("title", it.getString(titleIdx))
+                        putString("text", it.getString(textIdx))
+                        putDouble("postTime", it.getLong(postTimeIdx).toDouble())
+                        if (!it.isNull(keyIdx)) putString("notificationKey", it.getString(keyIdx))
+                        if (!it.isNull(logIdIdx)) putDouble("logId", it.getLong(logIdIdx).toDouble())
+                        putString("status", it.getString(statusIdx))
+                        putString("createdAt", it.getString(createdAtIdx))
+                    },
+                )
+            }
+        }
+        return result
+    }
+
+    fun markPendingNotificationsProcessed(ids: ReadableArray): Boolean {
+        if (ids.size() == 0) return true
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (i in 0 until ids.size()) {
+                val idVal = ids.getDouble(i).toLong()
+                if (idVal > 0) {
+                    db.delete(TABLE_PENDING_NOTIFICATIONS, "id = ?", arrayOf(idVal.toString()))
+                }
+            }
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getPendingNotificationsCount(): Int {
+        val cursor = readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_PENDING_NOTIFICATIONS",
+            null,
+        )
+        return cursor.use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    fun insertNotificationLog(
+        packageName: String,
+        resolvedPackageName: String?,
+        title: String,
+        text: String,
+        postTime: Long,
+        status: String,
+        reason: String?,
+        parsedSummary: String? = null,
+    ): Long {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("package_name", packageName)
+            if (resolvedPackageName != null) put("resolved_package_name", resolvedPackageName) else putNull("resolved_package_name")
+            put("title", title.take(240))
+            put("text", text.take(600))
+            put("post_time", postTime)
+            put("status", status)
+            if (reason != null) put("reason", reason.take(300)) else putNull("reason")
+            if (parsedSummary != null) put("parsed_summary", parsedSummary.take(240)) else putNull("parsed_summary")
+            put("created_at", currentIsoTimestamp())
+        }
+        val insertedId = db.insert(TABLE_NOTIFICATION_LOGS, null, values)
+        if (insertedId > 0) {
+            db.execSQL(
+                "DELETE FROM $TABLE_NOTIFICATION_LOGS WHERE id NOT IN " +
+                    "(SELECT id FROM $TABLE_NOTIFICATION_LOGS ORDER BY id DESC LIMIT $MAX_NOTIFICATION_LOGS)",
+            )
+        }
+        return insertedId
+    }
+
+    fun updateNotificationLog(
+        logId: Long,
+        status: String,
+        reason: String?,
+        parsedSummary: String?,
+    ): Boolean {
+        if (logId <= 0) return false
+        val values = ContentValues().apply {
+            put("status", status)
+            if (reason != null) put("reason", reason.take(300)) else putNull("reason")
+            if (parsedSummary != null) put("parsed_summary", parsedSummary.take(240)) else putNull("parsed_summary")
+        }
+        return writableDatabase.update(
+            TABLE_NOTIFICATION_LOGS,
+            values,
+            "id = ?",
+            arrayOf(logId.toString()),
+        ) > 0
+    }
+
+    fun getNotificationLogs(limit: Int = 60): WritableArray {
+        val logs = Arguments.createArray()
+        val safeLimit = limit.coerceIn(1, MAX_NOTIFICATION_LOGS)
+        val cursor = readableDatabase.rawQuery(
+            """
+            SELECT id, package_name, resolved_package_name, title, text, post_time, status, reason, parsed_summary, created_at
+            FROM $TABLE_NOTIFICATION_LOGS
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(safeLimit.toString()),
+        )
+        cursor.use {
+            val idIdx = it.getColumnIndexOrThrow("id")
+            val pkgIdx = it.getColumnIndexOrThrow("package_name")
+            val resolvedIdx = it.getColumnIndexOrThrow("resolved_package_name")
+            val titleIdx = it.getColumnIndexOrThrow("title")
+            val textIdx = it.getColumnIndexOrThrow("text")
+            val postTimeIdx = it.getColumnIndexOrThrow("post_time")
+            val statusIdx = it.getColumnIndexOrThrow("status")
+            val reasonIdx = it.getColumnIndexOrThrow("reason")
+            val summaryIdx = it.getColumnIndexOrThrow("parsed_summary")
+            val createdAtIdx = it.getColumnIndexOrThrow("created_at")
+
+            while (it.moveToNext()) {
+                logs.pushMap(
+                    Arguments.createMap().apply {
+                        putDouble("id", it.getLong(idIdx).toDouble())
+                        putString("packageName", it.getString(pkgIdx))
+                        if (!it.isNull(resolvedIdx)) putString("resolvedPackageName", it.getString(resolvedIdx))
+                        putString("title", it.getString(titleIdx))
+                        putString("text", it.getString(textIdx))
+                        putDouble("postTime", it.getLong(postTimeIdx).toDouble())
+                        putString("status", it.getString(statusIdx))
+                        if (!it.isNull(reasonIdx)) putString("reason", it.getString(reasonIdx))
+                        if (!it.isNull(summaryIdx)) putString("parsedSummary", it.getString(summaryIdx))
+                        putString("createdAt", it.getString(createdAtIdx))
+                    },
+                )
+            }
+        }
+        return logs
+    }
+
+    fun clearNotificationLogs(): Boolean {
+        writableDatabase.delete(TABLE_NOTIFICATION_LOGS, null, null)
+        return true
     }
 
     fun deleteTransaction(id: String, userId: String?): Boolean {
@@ -385,6 +699,22 @@ class AppDatabaseHelper(context: Context) :
             values,
             "id = ? AND user_id = ?",
             arrayOf(id, targetUserId),
+        ) > 0
+    }
+
+    fun deleteInstallmentGroup(groupId: String, userId: String?): Boolean {
+        val targetUserId = userId ?: getActiveUserId() ?: return false
+        if (groupId.isBlank()) return false
+        val values = ContentValues().apply {
+            put("is_deleted", 1)
+            put("updated_at", currentIsoTimestamp())
+            putNull("synced_at")
+        }
+        return writableDatabase.update(
+            TABLE_TRANSACTIONS,
+            values,
+            "installment_group_id = ? AND user_id = ?",
+            arrayOf(groupId, targetUserId),
         ) > 0
     }
 

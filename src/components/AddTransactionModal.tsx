@@ -9,11 +9,13 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Switch,
 } from 'react-native';
 import { Colors } from '../theme/colors';
 import { CategoryId, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
 import { BANK_CONFIGS } from '../utils/bankColors';
+import { addMonthsClamped, splitInstallmentAmounts } from '../utils/installmentUtils';
 
 interface AddTransactionModalProps {
   visible: boolean;
@@ -30,6 +32,31 @@ const CATEGORY_OPTIONS: { id: CategoryId; label: string; color: string }[] = [
   { id: 'others', label: 'Outros', color: Colors.textSecondary },
 ];
 
+const INSTALLMENT_PRESETS = [2, 3, 4, 5, 6, 10, 12];
+
+function formatDateInput(d: Date): string {
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${day}/${month}/${d.getFullYear()}`;
+}
+
+function parseDateInput(dateStr: string): number {
+  const parts = dateStr.trim().split('/');
+  if (parts.length === 3) {
+    const day = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10) - 1;
+    const year = parseInt(parts[2], 10);
+    if (!isNaN(day) && !isNaN(month) && !isNaN(year) && year >= 2000 && year <= 2100) {
+      const now = new Date();
+      const parsed = new Date(year, month, day, now.getHours(), now.getMinutes(), now.getSeconds());
+      if (!isNaN(parsed.getTime())) {
+        return parsed.getTime();
+      }
+    }
+  }
+  return Date.now();
+}
+
 export default function AddTransactionModal({ visible, onClose }: AddTransactionModalProps) {
   const { addManualTransaction, accounts } = useFinance();
 
@@ -40,16 +67,39 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
   const [selectedBank, setSelectedBank] = useState<string>('Nubank');
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
+  const [isInstallment, setIsInstallment] = useState(false);
+  const [installmentsStr, setInstallmentsStr] = useState('5');
+  const [firstDateStr, setFirstDateStr] = useState(() => formatDateInput(new Date()));
   const [errorMsg, setErrorMsg] = useState('');
+
+  const parsedAmountPreview =
+    parseFloat(amountRaw.replace(/\./g, '').replace(',', '.')) ||
+    parseFloat(amountRaw.replace(',', '.')) ||
+    0;
+  const parsedInstCount = Math.min(48, Math.max(2, parseInt(installmentsStr, 10) || 2));
+  const installmentAmountsPreview = splitInstallmentAmounts(
+    parsedAmountPreview,
+    isInstallment ? parsedInstCount : 1,
+  );
 
   const handleSave = () => {
     setErrorMsg('');
-    const parsedAmount = parseFloat(amountRaw.replace(',', '.')) || 0;
+    const cleanNum = amountRaw.includes(',')
+      ? amountRaw.replace(/\./g, '').replace(',', '.')
+      : amountRaw;
+    const parsedAmount = parseFloat(cleanNum) || 0;
 
     if (parsedAmount <= 0) {
       setErrorMsg('Informe um valor maior que zero.');
       return;
     }
+
+    if (isInstallment && (parsedInstCount < 2 || parsedInstCount > 48)) {
+      setErrorMsg('Informe um número de parcelas entre 2 e 48.');
+      return;
+    }
+
+    const firstTs = parseDateInput(firstDateStr);
 
     addManualTransaction({
       title: title.trim(),
@@ -58,7 +108,11 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
       category: selectedCategory,
       bankName: selectedBank,
       accountId: selectedAccountId,
+      paymentMethod: isInstallment ? 'CREDIT' : undefined,
       note: note.trim() || undefined,
+      timestamp: firstTs,
+      installmentCount: isInstallment ? parsedInstCount : 1,
+      firstInstallmentTimestamp: isInstallment ? firstTs : undefined,
     });
 
     // Limpa os campos e fecha
@@ -66,6 +120,9 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
     setAmountRaw('');
     setNote('');
     setSelectedAccountId(undefined);
+    setIsInstallment(false);
+    setInstallmentsStr('5');
+    setFirstDateStr(formatDateInput(new Date()));
     onClose();
   };
 
@@ -248,6 +305,97 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
               onChangeText={setNote}
             />
 
+            {/* Parcelamento */}
+            <View style={styles.installmentCard}>
+              <View style={styles.installmentHeaderRow}>
+                <View style={styles.installmentHeaderText}>
+                  <Text style={styles.installmentTitle}>Compra Parcelada?</Text>
+                  <Text style={styles.installmentSubtitle}>
+                    Distribui nas competências mensais sem distorcer o mês atual
+                  </Text>
+                </View>
+                <Switch
+                  value={isInstallment}
+                  onValueChange={setIsInstallment}
+                  trackColor={{ false: '#1c2830', true: Colors.primaryMuted }}
+                  thumbColor={isInstallment ? Colors.primary : '#4b5b65'}
+                />
+              </View>
+
+              {isInstallment ? (
+                <View style={styles.installmentBody}>
+                  <Text style={styles.subFieldLabel}>NÚMERO DE PARCELAS</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.horizontalChips}>
+                    {INSTALLMENT_PRESETS.map(qty => {
+                      const active = parsedInstCount === qty && installmentsStr === String(qty);
+                      return (
+                        <TouchableOpacity
+                          key={qty}
+                          style={[styles.instChip, active && styles.instChipActive]}
+                          onPress={() => setInstallmentsStr(String(qty))}>
+                          <Text style={[styles.instChipText, active && styles.instChipTextActive]}>
+                            {qty}x
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <View style={styles.instInputsRow}>
+                    <View style={styles.instQtyCol}>
+                      <Text style={styles.subFieldLabel}>QTD (2-48)</Text>
+                      <TextInput
+                        style={styles.instInput}
+                        keyboardType="number-pad"
+                        maxLength={2}
+                        value={installmentsStr}
+                        onChangeText={val => setInstallmentsStr(val.replace(/[^0-9]/g, ''))}
+                      />
+                    </View>
+                    <View style={styles.instDateCol}>
+                      <View style={styles.instDateLabelRow}>
+                        <Text style={styles.subFieldLabel}>1ª PARCELA</Text>
+                        <View style={styles.quickDateRow}>
+                          <TouchableOpacity onPress={() => setFirstDateStr(formatDateInput(new Date()))}>
+                            <Text style={styles.quickDateLink}>Hoje</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setFirstDateStr(formatDateInput(addMonthsClamped(new Date(), 1)))}>
+                            <Text style={styles.quickDateLink}>Próx. mês</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                      <TextInput
+                        style={styles.instInput}
+                        keyboardType="numbers-and-punctuation"
+                        placeholder="DD/MM/AAAA"
+                        placeholderTextColor={Colors.textMuted}
+                        value={firstDateStr}
+                        onChangeText={setFirstDateStr}
+                      />
+                    </View>
+                  </View>
+
+                  {parsedAmountPreview > 0 ? (
+                    <View style={styles.previewPill}>
+                      <Text style={styles.previewPillText}>
+                        {parsedAmountPreview.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} em{' '}
+                        {parsedInstCount}x de{' '}
+                        {installmentAmountsPreview[0].toLocaleString('pt-BR', {
+                          style: 'currency',
+                          currency: 'BRL',
+                        })}
+                        /mês
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+
             <TouchableOpacity style={styles.saveButton} activeOpacity={0.85} onPress={handleSave}>
               <Text style={styles.saveButtonText}>CONFIRMAR LANÇAMENTO</Text>
             </TouchableOpacity>
@@ -404,4 +552,71 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   saveButtonText: { color: '#ffffff', fontSize: 13, fontWeight: '800', letterSpacing: 0.8 },
+  installmentCard: {
+    marginTop: 14,
+    backgroundColor: Colors.surfaceCard,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  installmentHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  installmentHeaderText: { flex: 1 },
+  installmentTitle: { color: Colors.textPrimary, fontSize: 13, fontWeight: '700' },
+  installmentSubtitle: { color: Colors.textMuted, fontSize: 11, marginTop: 2 },
+  installmentBody: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: Colors.border },
+  subFieldLabel: {
+    color: Colors.textSecondary,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    marginBottom: 6,
+  },
+  instChip: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    marginRight: 8,
+  },
+  instChipActive: {
+    backgroundColor: Colors.primaryMuted,
+    borderColor: Colors.primary,
+  },
+  instChipText: { color: Colors.textSecondary, fontSize: 12, fontWeight: '700' },
+  instChipTextActive: { color: Colors.primary },
+  instInputsRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  instQtyCol: { width: 84 },
+  instDateCol: { flex: 1 },
+  instDateLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  quickDateRow: { flexDirection: 'row', gap: 8, marginBottom: 6 },
+  quickDateLink: { color: Colors.primary, fontSize: 10, fontWeight: '700' },
+  instInput: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 40,
+    color: Colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  previewPill: {
+    marginTop: 10,
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.35)',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  previewPillText: { color: Colors.income, fontSize: 12, fontWeight: '700', textAlign: 'center' },
 });

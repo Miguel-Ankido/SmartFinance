@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { NativeModules, AppState, AppStateStatus } from 'react-native';
 import {
   Transaction,
@@ -10,17 +10,40 @@ import {
   MonthSpending,
   CategoryId,
   TransactionType,
+  NotificationPreferences,
+  AppAlert,
+  InstallmentPlanSummary,
 } from '../types/finance';
-import { Transaction as DbTransaction, Account as DbAccount } from '../types/database';
+import { Transaction as DbTransaction, Account as DbAccount, PaymentMethod } from '../types/database';
 import { Colors } from '../theme/colors';
 import { useAuth } from './AuthContext';
 import { loadAndSyncMonitoredBanks } from '../services/bankMonitorService';
 import { syncService, encodeBankDescription, decodeBankDescription } from '../services/syncService';
 import {
-  subscribeToBankNotifications,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  evaluateAppAlerts,
+} from '../services/alertEngine';
+import {
+  buildInstallmentTransactions,
+  isFutureInstallment,
+  splitInstallmentAmounts,
+  stripInstallmentSuffix,
+  summarizeInstallmentPlans,
+} from '../utils/installmentUtils';
+import { parseNotificationDetailed } from '../services/parser';
+import {
+  buildCapturedTransactionFromParsed,
   generateUuid,
+  getListenerStatus,
+  getPendingNotifications,
+  markPendingNotificationsProcessed,
   postLocalNotification,
+  requestPostNotificationsPermission,
+  requestServiceRebind,
+  subscribeToRawNotificationEvents,
+  updateNotificationLogStatus,
   type CapturedBankTransaction,
+  type ListenerStatus,
 } from '../services/notificationListener';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -33,15 +56,26 @@ export interface NewTransactionInput {
   category: CategoryId;
   bankName: string;
   accountId?: string;
+  paymentMethod?: PaymentMethod;
   note?: string;
+  timestamp?: number;
+  installmentCount?: number;
+  firstInstallmentTimestamp?: number;
 }
 
 interface FinanceContextData {
   hasPermission: boolean;
+  isServiceConnected: boolean;
+  listenerStatus: ListenerStatus | null;
+  lastSyncError: string | null;
   requestPermission: () => void;
+  refreshListenerStatus: () => Promise<void>;
+  drainPendingNotifications: () => Promise<number>;
+  forceSyncPendingTransactions: () => Promise<{ pushed: number; error: string | null }>;
   totalBalance: number;
   totalIncome: number;
   totalExpenses: number;
+  futureInstallmentsTotal: number;
   transactions: Transaction[];
   accounts: Account[];
   categories: CategoryData[];
@@ -54,7 +88,21 @@ interface FinanceContextData {
     remaining: number;
     percentage: number;
   };
+  installmentPlans: InstallmentPlanSummary[];
+  notificationPreferences: NotificationPreferences;
+  updateNotificationPreferences: (partial: Partial<NotificationPreferences>) => Promise<void>;
+  appAlerts: AppAlert[];
+  unreadAlertsCount: number;
+  dismissAlert: (alertId: string) => Promise<void>;
+  dismissAllAlerts: () => Promise<void>;
+  restoreDismissedAlerts: () => Promise<void>;
   addManualTransaction: (data: NewTransactionInput) => void;
+  convertTransactionToInstallments: (
+    tx: Transaction,
+    installmentCount: number,
+    firstInstallmentTimestamp?: number,
+  ) => Promise<void>;
+  deleteInstallmentGroup: (groupId: string) => Promise<void>;
   updateCategoryBudget: (categoryId: CategoryId, newLimit: number) => Promise<void> | void;
   getMonthlyExpensesByCategory: () => Record<CategoryId, number>;
   deleteTransaction: (id: string) => Promise<void>;
@@ -149,6 +197,7 @@ const toFinanceTransaction = (transaction: CapturedBankTransaction): Transaction
     title: transaction.merchant || 'Transação Automática',
     amount: transaction.amount,
     type: transaction.type,
+    paymentMethod: transaction.payment_method,
     category: normalizeCategoryId(transaction.category ?? transaction.category_id, transaction.type),
     bankName: transaction.bankName,
     note: transaction.description,
@@ -166,17 +215,24 @@ const fromRemoteDbTransaction = (dbTx: DbTransaction): Transaction => {
   const parsedTimestamp = new Date(dbTx.date).getTime();
   const timestamp = Number.isNaN(parsedTimestamp) ? Date.now() : parsedTimestamp;
   const occurredAt = new Date(timestamp);
-  const { bankName, note } = decodeBankDescription(dbTx.description);
+  const { bankName, note, installment } = decodeBankDescription(dbTx.description);
 
   return {
     id: dbTx.id,
     userId: dbTx.user_id,
+    accountId: dbTx.account_id,
+    account_id: dbTx.account_id,
     title: dbTx.merchant || 'Transação',
     amount: dbTx.amount,
     type: dbTx.type,
+    paymentMethod: dbTx.payment_method,
     category: normalizeCategoryId(dbTx.category_id, dbTx.type),
     bankName,
     note,
+    installmentGroupId: dbTx.installment_group_id ?? installment?.groupId,
+    installmentNumber: dbTx.installment_number ?? installment?.number,
+    installmentTotal: dbTx.installment_total ?? installment?.total,
+    installmentTotalAmount: dbTx.installment_total_amount ?? installment?.totalAmount,
     timestamp,
     timeFormatted: occurredAt.toLocaleTimeString('pt-BR', {
       hour: '2-digit',
@@ -223,6 +279,16 @@ const fromDbAccount = (dbAcc: DbAccount): Account => {
 
 const mapToDbTransaction = (tx: Transaction, userId: string, isDeleted = false): DbTransaction => {
   const isoDate = new Date(tx.timestamp || Date.now()).toISOString();
+  const installmentMeta =
+    tx.installmentGroupId && tx.installmentTotal && tx.installmentTotal > 1
+      ? {
+          groupId: tx.installmentGroupId,
+          number: tx.installmentNumber || 1,
+          total: tx.installmentTotal,
+          totalAmount: tx.installmentTotalAmount,
+        }
+      : undefined;
+
   return {
     id: tx.id,
     user_id: userId,
@@ -230,11 +296,15 @@ const mapToDbTransaction = (tx: Transaction, userId: string, isDeleted = false):
     category_id: tx.category,
     amount: tx.amount,
     type: tx.type,
-    payment_method: 'PIX',
+    payment_method: tx.paymentMethod || 'PIX',
     merchant: tx.title || 'Transação',
-    description: encodeBankDescription(tx.bankName, tx.note),
+    description: encodeBankDescription(tx.bankName, tx.note, installmentMeta),
     date: isoDate,
     is_business: false,
+    installment_group_id: tx.installmentGroupId,
+    installment_number: tx.installmentNumber,
+    installment_total: tx.installmentTotal,
+    installment_total_amount: tx.installmentTotalAmount,
     synced_at: null,
     updated_at: new Date().toISOString(),
     is_deleted: isDeleted,
@@ -248,23 +318,145 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const currentUserId = user?.id;
 
   const [hasPermission, setHasPermission] = useState<boolean>(false);
+  const [isServiceConnected, setIsServiceConnected] = useState<boolean>(false);
+  const [listenerStatus, setListenerStatus] = useState<ListenerStatus | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<CategoryData[]>(initialCategories);
   const [isCaptureNotificationEnabled, setIsCaptureNotificationEnabledState] = useState<boolean>(true);
+  const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFERENCES,
+  );
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [alertsHydrated, setAlertsHydrated] = useState<boolean>(false);
+
+  const isCaptureNotificationEnabledRef = useRef<boolean>(true);
+  const isDrainingQueueRef = useRef<boolean>(false);
+  const hasPendingDrainRef = useRef<boolean>(false);
+  const lastRebindAttemptRef = useRef<number>(0);
+  const pushedAlertIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    isCaptureNotificationEnabledRef.current = isCaptureNotificationEnabled;
+  }, [isCaptureNotificationEnabled]);
 
   useEffect(() => {
     AsyncStorage.getItem('@SyncPay:notify_on_capture')
       .then(val => {
         if (val !== null) {
-          setIsCaptureNotificationEnabledState(val === 'true');
+          const enabled = val === 'true';
+          setIsCaptureNotificationEnabledState(enabled);
+          isCaptureNotificationEnabledRef.current = enabled;
         }
       })
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    setAlertsHydrated(false);
+    const prefsKey = `@SyncPay:notification_prefs_${currentUserId || 'guest'}`;
+    const dismissedKey = `@SyncPay:dismissed_alerts_${currentUserId || 'guest'}`;
+    const pushedKey = `@SyncPay:pushed_alerts_${currentUserId || 'guest'}`;
+
+    Promise.all([
+      AsyncStorage.getItem(prefsKey),
+      AsyncStorage.getItem(dismissedKey),
+      AsyncStorage.getItem(pushedKey),
+    ])
+      .then(async ([rawPrefs, rawDismissed, rawPushed]) => {
+        if (!active) return;
+
+        let localPrefs = DEFAULT_NOTIFICATION_PREFERENCES;
+        if (rawPrefs) {
+          try {
+            localPrefs = { ...DEFAULT_NOTIFICATION_PREFERENCES, ...JSON.parse(rawPrefs) };
+          } catch {
+            // fallback default
+          }
+        }
+        setNotificationPreferences(localPrefs);
+
+        if (rawDismissed) {
+          try {
+            const parsed = JSON.parse(rawDismissed);
+            if (Array.isArray(parsed)) setDismissedAlertIds(parsed);
+          } catch {
+            // ignore
+          }
+        } else {
+          setDismissedAlertIds([]);
+        }
+
+        if (rawPushed) {
+          try {
+            const parsed = JSON.parse(rawPushed);
+            if (Array.isArray(parsed)) {
+              pushedAlertIdsRef.current = new Set(parsed);
+            }
+          } catch {
+            pushedAlertIdsRef.current = new Set();
+          }
+        } else {
+          pushedAlertIdsRef.current = new Set();
+        }
+
+        if (currentUserId && currentUserId !== 'default_user') {
+          const remotePrefs = await syncService.pullNotificationPreferences(currentUserId);
+          if (active && remotePrefs) {
+            setNotificationPreferences(remotePrefs);
+            await AsyncStorage.setItem(prefsKey, JSON.stringify(remotePrefs)).catch(() => {});
+          }
+        }
+      })
+      .finally(() => {
+        if (active) setAlertsHydrated(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [currentUserId]);
+
+  const updateNotificationPreferences = useCallback(
+    async (partial: Partial<NotificationPreferences>) => {
+      const next: NotificationPreferences = {
+        ...notificationPreferences,
+        ...partial,
+        limit_alert_threshold: Math.min(
+          100,
+          Math.max(
+            50,
+            Number(partial.limit_alert_threshold ?? notificationPreferences.limit_alert_threshold) ||
+              80,
+          ),
+        ),
+        updated_at: new Date().toISOString(),
+      };
+
+      setNotificationPreferences(next);
+
+      if (partial.local_push_enabled === true) {
+        await requestPostNotificationsPermission();
+      }
+
+      const prefsKey = `@SyncPay:notification_prefs_${currentUserId || 'guest'}`;
+      await AsyncStorage.setItem(prefsKey, JSON.stringify(next)).catch(() => {});
+
+      if (currentUserId && currentUserId !== 'default_user') {
+        await syncService.pushNotificationPreferences(next, currentUserId);
+      }
+    },
+    [notificationPreferences, currentUserId],
+  );
+
   const setCaptureNotificationEnabled = useCallback(async (enabled: boolean) => {
     setIsCaptureNotificationEnabledState(enabled);
+    isCaptureNotificationEnabledRef.current = enabled;
+    if (enabled) {
+      await requestPostNotificationsPermission();
+    }
     try {
       await AsyncStorage.setItem('@SyncPay:notify_on_capture', enabled ? 'true' : 'false');
     } catch (e) {
@@ -425,41 +617,245 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const pushToCloud = useCallback(
-    async (dbTxList: DbTransaction[]) => {
+    async (dbTxList: DbTransaction[]): Promise<{ pushed: number; error: string | null }> => {
       if (!currentUserId || currentUserId === 'default_user') {
-        return;
+        return { pushed: 0, error: null };
       }
       try {
         const syncedIds = await syncService.pushTransactions(dbTxList, currentUserId);
         if (syncedIds.length > 0 && NotificationModule?.markTransactionsSynced) {
           await NotificationModule.markTransactionsSynced(syncedIds, currentUserId);
         }
+        setLastSyncError(null);
+        return { pushed: syncedIds.length, error: null };
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setLastSyncError(errMsg);
         console.log('[SyncEngine] Transação salva localmente (subirá quando online):', err);
+        return { pushed: 0, error: errMsg };
       }
     },
     [currentUserId],
   );
 
-  const checkPermission = useCallback(async () => {
+  const forceSyncPendingTransactions = useCallback(async (): Promise<{
+    pushed: number;
+    error: string | null;
+  }> => {
+    if (!currentUserId || currentUserId === 'default_user') {
+      return { pushed: 0, error: null };
+    }
     try {
+      if (!NotificationModule?.getUnsyncedTransactions) {
+        return { pushed: 0, error: null };
+      }
+      const unsynced: Transaction[] = await NotificationModule.getUnsyncedTransactions(currentUserId);
+      if (!Array.isArray(unsynced) || unsynced.length === 0) {
+        setLastSyncError(null);
+        return { pushed: 0, error: null };
+      }
+      const dbBatch = unsynced.map(tx => mapToDbTransaction(tx, currentUserId));
+      return await pushToCloud(dbBatch);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setLastSyncError(errMsg);
+      return { pushed: 0, error: errMsg };
+    }
+  }, [currentUserId, pushToCloud]);
+
+  const refreshListenerStatus = useCallback(async () => {
+    try {
+      const status = await getListenerStatus();
+      if (status) {
+        setListenerStatus(status);
+        setHasPermission(status.permissionGranted);
+        setIsServiceConnected(status.serviceConnected);
+
+        if (status.permissionGranted && !status.serviceConnected) {
+          const now = Date.now();
+          if (now - lastRebindAttemptRef.current > 10_000) {
+            lastRebindAttemptRef.current = now;
+            await requestServiceRebind();
+            setTimeout(() => {
+              getListenerStatus()
+                .then(updated => {
+                  if (updated) {
+                    setListenerStatus(updated);
+                    setHasPermission(updated.permissionGranted);
+                    setIsServiceConnected(updated.serviceConnected);
+                  }
+                })
+                .catch(() => {});
+            }, 800);
+          }
+        }
+        return;
+      }
+
       if (NotificationModule?.isNotificationPermissionGranted) {
         const granted: boolean = await NotificationModule.isNotificationPermissionGranted();
         setHasPermission(granted);
+        setIsServiceConnected(granted);
       }
     } catch (error) {
       console.error('Erro checando permissão:', error);
     }
   }, []);
 
+  const checkPermission = refreshListenerStatus;
+
   const requestPermission = useCallback(() => {
     NotificationModule?.requestNotificationPermission?.();
   }, []);
+
+  const persistAndDispatchCapturedTransaction = useCallback(
+    async (
+      capturedTransaction: CapturedBankTransaction,
+      logId?: number,
+    ): Promise<boolean> => {
+      if (!currentUserId) return false;
+      const newTx = toFinanceTransaction(capturedTransaction);
+
+      try {
+        if (NotificationModule?.saveManualTransaction) {
+          const saved = await NotificationModule.saveManualTransaction({
+            ...newTx,
+            userId: currentUserId,
+          });
+          if (saved === false) {
+            throw new Error('Insert SQLite retornou falso.');
+          }
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Erro desconhecido no SQLite';
+        console.error('[FinanceContext] Falha ao salvar transação capturada no SQLite:', err);
+        if (logId && logId > 0) {
+          await updateNotificationLogStatus(
+            logId,
+            'DB_WRITE_FAILED',
+            `Falha ao gravar no SQLite: ${errMsg}`,
+          );
+        }
+        return false;
+      }
+
+      setTransactions(prev => {
+        if (prev.some(item => item.id === newTx.id)) {
+          return prev;
+        }
+        const updated = [newTx, ...prev];
+        setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
+        return updated;
+      });
+
+      if (logId && logId > 0) {
+        const sign = newTx.type === 'INCOME' ? '+' : '-';
+        const summary = `${sign}R$ ${newTx.amount.toFixed(2).replace('.', ',')} • ${newTx.bankName} • ${newTx.paymentMethod || 'PIX'}`;
+        await updateNotificationLogStatus(
+          logId,
+          'PARSED_TRANSACTION',
+          `Transação registrada: ${newTx.title}`,
+          summary,
+        );
+      }
+
+      await pushToCloud([mapToDbTransaction(newTx, currentUserId)]);
+
+      if (isCaptureNotificationEnabledRef.current) {
+        const formattedAmount = newTx.amount.toLocaleString('pt-BR', {
+          style: 'currency',
+          currency: 'BRL',
+        });
+        const notifTitle =
+          newTx.type === 'INCOME'
+            ? 'SyncPay • Receita Registrada 💰'
+            : 'SyncPay • Despesa Registrada 💳';
+        const notifMsg =
+          newTx.type === 'INCOME'
+            ? `${newTx.title}: +${formattedAmount} (${newTx.bankName}) registrado!`
+            : `${newTx.title}: ${formattedAmount} (${newTx.bankName}) registrado com sucesso.`;
+
+        postLocalNotification(notifTitle, notifMsg);
+      }
+
+      return true;
+    },
+    [currentUserId, pushToCloud],
+  );
+
+  const drainPendingNotifications = useCallback(async (): Promise<number> => {
+    if (!currentUserId) return 0;
+
+    if (isDrainingQueueRef.current) {
+      hasPendingDrainRef.current = true;
+      return 0;
+    }
+
+    isDrainingQueueRef.current = true;
+    let totalCreated = 0;
+
+    try {
+      do {
+        hasPendingDrainRef.current = false;
+        const pending = await getPendingNotifications();
+        if (pending.length === 0) {
+          break;
+        }
+
+        const processedIds: number[] = [];
+
+        for (const item of pending) {
+          const diag = parseNotificationDetailed(
+            item.packageName,
+            item.title,
+            item.text,
+          );
+
+          if (!diag.transaction) {
+            if (item.logId && item.logId > 0) {
+              await updateNotificationLogStatus(item.logId, diag.status, diag.reason);
+            }
+            processedIds.push(item.id);
+            continue;
+          }
+
+          const captured = buildCapturedTransactionFromParsed(
+            currentUserId,
+            diag.transaction,
+            item.postTime,
+          );
+          const ok = await persistAndDispatchCapturedTransaction(captured, item.logId);
+          if (ok) {
+            totalCreated += 1;
+          }
+          processedIds.push(item.id);
+        }
+
+        if (processedIds.length > 0) {
+          await markPendingNotificationsProcessed(processedIds);
+        }
+      } while (hasPendingDrainRef.current);
+
+      await refreshListenerStatus();
+    } catch (err) {
+      console.error('[FinanceContext] Erro ao processar fila de notificações:', err);
+    } finally {
+      isDrainingQueueRef.current = false;
+    }
+
+    return totalCreated;
+  }, [currentUserId, persistAndDispatchCapturedTransaction, refreshListenerStatus]);
 
   const loadStoredData = useCallback(async () => {
     if (!currentUserId) return;
 
     try {
+      // 1. Drena notificações bancárias capturadas enquanto o app estava em background/fechado
+      await drainPendingNotifications();
+
+      // 2. Reenvia quaisquer transações locais pendentes de sincronização antes de puxar a nuvem
+      await forceSyncPendingTransactions();
+
       let localList: Transaction[] = [];
       let storedBudgets: Record<string, number> = {};
 
@@ -537,7 +933,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch (e) {
       console.error('Erro ao ler SQLite nativo:', e);
     }
-  }, [currentUserId, loadStoredAccounts]);
+  }, [currentUserId, loadStoredAccounts, drainPendingNotifications, forceSyncPendingTransactions]);
 
   useEffect(() => {
     loadAndSyncMonitoredBanks(user?.role === 'admin');
@@ -573,7 +969,44 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addManualTransaction = useCallback(
     (data: NewTransactionInput) => {
-      const now = Date.now();
+      const now = data.timestamp || Date.now();
+      const instCount = Math.max(1, Math.round(data.installmentCount || 1));
+
+      if (instCount > 1) {
+        const groupId = generateUuid();
+        const firstDateTs = data.firstInstallmentTimestamp || now;
+        const generated = buildInstallmentTransactions({
+          groupId,
+          userId: currentUserId,
+          accountId: data.accountId,
+          title: data.title.trim() || (data.type === 'EXPENSE' ? 'Compra Parcelada' : 'Receita Parcelada'),
+          totalAmount: data.amount,
+          installmentCount: instCount,
+          firstDateTimestamp: firstDateTs,
+          type: data.type,
+          category: data.category,
+          bankName: data.bankName,
+          paymentMethod: data.paymentMethod || 'CREDIT',
+          note: data.note,
+          generateId: generateUuid,
+        });
+
+        generated.forEach(tx => {
+          NotificationModule?.saveManualTransaction?.(tx);
+        });
+
+        if (currentUserId) {
+          pushToCloud(generated.map(tx => mapToDbTransaction(tx, currentUserId)));
+        }
+
+        setTransactions(prev => {
+          const updated = [...generated, ...prev].sort((a, b) => b.timestamp - a.timestamp);
+          setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
+          return updated;
+        });
+        return;
+      }
+
       const newTx: Transaction = {
         id: generateUuid(),
         userId: currentUserId,
@@ -582,6 +1015,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         title: data.title.trim() || (data.type === 'EXPENSE' ? 'Despesa Manual' : 'Receita Manual'),
         amount: data.amount,
         type: data.type,
+        paymentMethod: data.paymentMethod || 'PIX',
         category: data.category,
         bankName: data.bankName,
         note: data.note,
@@ -598,12 +1032,124 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       setTransactions(prev => {
-        const updated = [newTx, ...prev];
+        const updated = [newTx, ...prev].sort((a, b) => b.timestamp - a.timestamp);
         setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
         return updated;
       });
     },
     [currentUserId, pushToCloud],
+  );
+
+  const convertTransactionToInstallments = useCallback(
+    async (
+      tx: Transaction,
+      installmentCount: number,
+      firstInstallmentTimestamp?: number,
+    ) => {
+      const count = Math.max(2, Math.min(60, Math.round(installmentCount)));
+      const groupId = tx.installmentGroupId || generateUuid();
+      const totalAmount =
+        tx.installmentTotalAmount && tx.installmentTotalAmount > 0
+          ? tx.installmentTotalAmount
+          : tx.amount;
+      const firstDateTs = firstInstallmentTimestamp || tx.timestamp;
+      const baseTitle = stripInstallmentSuffix(tx.title) || 'Compra Parcelada';
+
+      const generated = buildInstallmentTransactions({
+        groupId,
+        userId: currentUserId,
+        accountId: tx.accountId || tx.account_id,
+        title: baseTitle,
+        totalAmount,
+        installmentCount: count,
+        firstDateTimestamp: firstDateTs,
+        type: tx.type,
+        category: tx.category,
+        bankName: tx.bankName,
+        paymentMethod: tx.paymentMethod || 'CREDIT',
+        note: tx.note,
+        generateId: generateUuid,
+      });
+
+      // Reaproveita o ID da transação original na 1ª parcela
+      const [firstInst, ...restInst] = generated;
+      const updatedFirst: Transaction = {
+        ...firstInst,
+        id: tx.id,
+      };
+      const allInstallments = [updatedFirst, ...restInst];
+
+      // Remove eventuais outras parcelas antigas do grupo antes de regravar
+      const oldSiblings = transactions.filter(
+        item => item.installmentGroupId === groupId && item.id !== tx.id,
+      );
+      for (const oldItem of oldSiblings) {
+        try {
+          await NotificationModule?.deleteTransaction?.(oldItem.id, currentUserId);
+        } catch {
+          // ignore
+        }
+      }
+
+      for (const item of allInstallments) {
+        try {
+          await NotificationModule?.saveManualTransaction?.({
+            ...item,
+            userId: currentUserId,
+          });
+        } catch (err) {
+          console.error('Erro ao salvar parcela no SQLite:', err);
+        }
+      }
+
+      if (currentUserId) {
+        const dbPayload: DbTransaction[] = [
+          ...oldSiblings.map(oldItem => mapToDbTransaction(oldItem, currentUserId, true)),
+          ...allInstallments.map(item => mapToDbTransaction(item, currentUserId, false)),
+        ];
+        await pushToCloud(dbPayload);
+      }
+
+      setTransactions(prev => {
+        const filtered = prev.filter(
+          item => item.id !== tx.id && (!tx.installmentGroupId || item.installmentGroupId !== groupId),
+        );
+        const updated = [...allInstallments, ...filtered].sort((a, b) => b.timestamp - a.timestamp);
+        setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
+        return updated;
+      });
+    },
+    [currentUserId, transactions, pushToCloud],
+  );
+
+  const deleteInstallmentGroup = useCallback(
+    async (groupId: string) => {
+      if (!groupId) return;
+      const targets = transactions.filter(t => t.installmentGroupId === groupId);
+
+      try {
+        if (NotificationModule?.deleteInstallmentGroup) {
+          await NotificationModule.deleteInstallmentGroup(groupId, currentUserId);
+        } else if (NotificationModule?.deleteTransaction) {
+          for (const item of targets) {
+            await NotificationModule.deleteTransaction(item.id, currentUserId);
+          }
+        }
+      } catch (e) {
+        console.error('Erro ao excluir grupo de parcelas no SQLite:', e);
+      }
+
+      if (currentUserId && targets.length > 0) {
+        await pushToCloud(targets.map(item => mapToDbTransaction(item, currentUserId, true)));
+      }
+
+      setTransactions(prev => {
+        const updated = prev.filter(t => t.installmentGroupId !== groupId);
+        setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
+        return updated;
+      });
+    },
+    [currentUserId, transactions, pushToCloud],
   );
 
   const updateCategoryBudget = useCallback(
@@ -699,52 +1245,132 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return undefined;
     }
 
-    return subscribeToBankNotifications(currentUserId, capturedTransaction => {
-      console.log('[FinanceContext] Nova transação capturada recebida:', JSON.stringify(capturedTransaction));
-      const newTx = toFinanceTransaction(capturedTransaction);
-
-      // Salva também no SQLite local para persistir após fechar/minimizar o aplicativo
-      NotificationModule?.saveManualTransaction?.({
-        ...newTx,
-        userId: currentUserId,
-      });
-
-      pushToCloud([mapToDbTransaction(newTx, currentUserId)]);
-
-      setTransactions(prev => {
-        const updated = [newTx, ...prev];
-        setCategories(currentCats => recalculateCategoryExpenses(updated, currentCats));
-        return updated;
-      });
-
-      // Dispara notificação de confirmação do próprio SyncPay se habilitado
-      if (isCaptureNotificationEnabled) {
-        const formattedAmount = newTx.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-        const notifTitle = newTx.type === 'INCOME'
-          ? 'SyncPay • Receita Registrada 💰'
-          : 'SyncPay • Despesa Registrada 💳';
-        const notifMsg = newTx.type === 'INCOME'
-          ? `${newTx.title}: +${formattedAmount} (${newTx.bankName}) registrado!`
-          : `${newTx.title}: ${formattedAmount} (${newTx.bankName}) registrado com sucesso.`;
-
-        postLocalNotification(notifTitle, notifMsg);
+    return subscribeToRawNotificationEvents(payload => {
+      if (typeof payload.queueId === 'number' && payload.queueId > 0) {
+        void drainPendingNotifications();
+        return;
       }
-    });
-  }, [currentUserId, pushToCloud, isCaptureNotificationEnabled]);
 
-  const totalIncome = transactions
+      const diag = parseNotificationDetailed(
+        payload.packageName,
+        payload.title,
+        payload.text,
+      );
+      if (!diag.transaction) {
+        return;
+      }
+
+      const captured = buildCapturedTransactionFromParsed(
+        currentUserId,
+        diag.transaction,
+        payload.postTime,
+      );
+      void persistAndDispatchCapturedTransaction(captured, payload.logId);
+    });
+  }, [currentUserId, drainPendingNotifications, persistAndDispatchCapturedTransaction]);
+
+  // Movimentações realizadas até a competência atual (parcelas futuras não distorcem saldo atual)
+  const realizedTransactions = useMemo(
+    () => transactions.filter(t => !isFutureInstallment(t)),
+    [transactions],
+  );
+
+  const totalIncome = realizedTransactions
     .filter(t => t.type === 'INCOME')
     .reduce((acc, curr) => acc + curr.amount, 0);
 
-  const totalExpenses = transactions
+  const totalExpenses = realizedTransactions
     .filter(t => t.type === 'EXPENSE')
     .reduce((acc, curr) => acc + curr.amount, 0);
+
+  const futureInstallmentsTotal = useMemo(
+    () =>
+      transactions
+        .filter(t => t.type === 'EXPENSE' && isFutureInstallment(t))
+        .reduce((acc, curr) => acc + curr.amount, 0),
+    [transactions],
+  );
 
   const totalBalance = totalIncome - totalExpenses;
   const totalLimit = categories.reduce((acc, c) => acc + c.budgetLimit, 0);
   const totalSpent = categories.reduce((acc, c) => acc + c.spent, 0);
   const remaining = Math.max(0, totalLimit - totalSpent);
   const percentage = totalLimit > 0 ? Math.round((totalSpent / totalLimit) * 100) : 0;
+
+  const monthlyBudget = useMemo(
+    () => ({
+      limit: totalLimit,
+      spent: totalSpent,
+      remaining,
+      percentage,
+    }),
+    [totalLimit, totalSpent, remaining, percentage],
+  );
+
+  const installmentPlans = useMemo(
+    () => summarizeInstallmentPlans(transactions),
+    [transactions],
+  );
+
+  const appAlerts = useMemo(
+    () =>
+      evaluateAppAlerts({
+        transactions,
+        categories,
+        monthlyBudget,
+        preferences: notificationPreferences,
+        dismissedIds: dismissedAlertIds,
+      }),
+    [transactions, categories, monthlyBudget, notificationPreferences, dismissedAlertIds],
+  );
+
+  const unreadAlertsCount = appAlerts.length;
+
+  const dismissAlert = useCallback(
+    async (alertId: string) => {
+      const next = Array.from(new Set([...dismissedAlertIds, alertId])).slice(-200);
+      setDismissedAlertIds(next);
+      const dismissedKey = `@SyncPay:dismissed_alerts_${currentUserId || 'guest'}`;
+      await AsyncStorage.setItem(dismissedKey, JSON.stringify(next)).catch(() => {});
+    },
+    [dismissedAlertIds, currentUserId],
+  );
+
+  const dismissAllAlerts = useCallback(async () => {
+    const ids = appAlerts.map(a => a.id);
+    if (ids.length === 0) return;
+    const next = Array.from(new Set([...dismissedAlertIds, ...ids])).slice(-200);
+    setDismissedAlertIds(next);
+    const dismissedKey = `@SyncPay:dismissed_alerts_${currentUserId || 'guest'}`;
+    await AsyncStorage.setItem(dismissedKey, JSON.stringify(next)).catch(() => {});
+  }, [appAlerts, dismissedAlertIds, currentUserId]);
+
+  const restoreDismissedAlerts = useCallback(async () => {
+    setDismissedAlertIds([]);
+    const dismissedKey = `@SyncPay:dismissed_alerts_${currentUserId || 'guest'}`;
+    await AsyncStorage.removeItem(dismissedKey).catch(() => {});
+  }, [currentUserId]);
+
+  useEffect(() => {
+    if (!alertsHydrated || !notificationPreferences.local_push_enabled || appAlerts.length === 0) {
+      return;
+    }
+
+    const unpushed = appAlerts.filter(alert => !pushedAlertIdsRef.current.has(alert.id));
+    if (unpushed.length === 0) {
+      return;
+    }
+
+    const toPush = unpushed.slice(0, 2);
+    toPush.forEach(alert => {
+      pushedAlertIdsRef.current.add(alert.id);
+      void postLocalNotification(alert.title, alert.message);
+    });
+
+    const pushedKey = `@SyncPay:pushed_alerts_${currentUserId || 'guest'}`;
+    const serialized = JSON.stringify(Array.from(pushedAlertIdsRef.current).slice(-200));
+    AsyncStorage.setItem(pushedKey, serialized).catch(() => {});
+  }, [alertsHydrated, appAlerts, notificationPreferences.local_push_enabled, currentUserId]);
 
   const weeklyData = useMemo<DaySpending[]>(() => {
     const now = new Date();
@@ -830,7 +1456,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const bankSummaries = useMemo<BankSpendingSummary[]>(() => {
     const map = new Map<string, { spent: number; income: number; count: number; catCounts: Record<string, number> }>();
 
-    transactions.forEach(tx => {
+    realizedTransactions.forEach(tx => {
       const current = map.get(tx.bankName) || { spent: 0, income: 0, count: 0, catCounts: {} };
       if (tx.type === 'EXPENSE') {
         current.spent += tx.amount;
@@ -888,29 +1514,41 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         };
       })
       .sort((a, b) => b.totalSpent - a.totalSpent);
-  }, [transactions]);
+  }, [realizedTransactions]);
 
   return (
     <FinanceContext.Provider
       value={{
         hasPermission,
+        isServiceConnected,
+        listenerStatus,
+        lastSyncError,
         requestPermission,
+        refreshListenerStatus,
+        drainPendingNotifications,
+        forceSyncPendingTransactions,
         totalBalance,
         totalIncome,
         totalExpenses,
+        futureInstallmentsTotal,
         transactions,
         accounts,
         categories,
         bankSummaries,
         weeklyData,
         monthlyHistory,
-        monthlyBudget: {
-          limit: totalLimit,
-          spent: totalSpent,
-          remaining,
-          percentage,
-        },
+        monthlyBudget,
+        installmentPlans,
+        notificationPreferences,
+        updateNotificationPreferences,
+        appAlerts,
+        unreadAlertsCount,
+        dismissAlert,
+        dismissAllAlerts,
+        restoreDismissedAlerts,
         addManualTransaction,
+        convertTransactionToInstallments,
+        deleteInstallmentGroup,
         updateCategoryBudget,
         getMonthlyExpensesByCategory,
         deleteTransaction,

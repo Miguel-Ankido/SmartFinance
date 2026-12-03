@@ -90,11 +90,11 @@ describe('Fluxo de Onboarding (Primeiro Acesso)', () => {
   });
 
   describe('BanksStep (Passo 3: Bancos Monitorados)', () => {
-    it('retorna os 6 bancos padrão para usuário comum', () => {
+    it('retorna os 13 bancos e carteiras padrão para usuário comum', () => {
       const banks = getAvailableBanks(false);
-      expect(banks).toHaveLength(6);
+      expect(banks).toHaveLength(13);
       expect(banks.some(b => b.packageName === ADB_SHELL_BANK.packageName)).toBe(false);
-      expect(banks.map(b => b.name)).toEqual([
+      expect(banks.slice(0, 6).map(b => b.name)).toEqual([
         'Nubank',
         'PicPay',
         'Banco Inter',
@@ -102,11 +102,13 @@ describe('Fluxo de Onboarding (Primeiro Acesso)', () => {
         'Banco do Brasil',
         'Santander',
       ]);
+      expect(banks.map(b => b.name)).toContain('Google Wallet');
+      expect(banks.map(b => b.name)).toContain('Samsung Wallet');
     });
 
     it('injeta o Emulador ADB Shell exclusivamente para o Administrador', () => {
       const adminBanks = getAvailableBanks(true);
-      expect(adminBanks).toHaveLength(7);
+      expect(adminBanks).toHaveLength(14);
       const shellBank = adminBanks.find(b => b.packageName === 'com.android.shell');
       expect(shellBank).toBeDefined();
       expect(shellBank?.name).toBe('Emulador ADB (Shell)');

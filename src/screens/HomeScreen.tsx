@@ -8,7 +8,10 @@ import { useFinance } from '../context/FinanceContext';
 import TransactionDetailModal from '../components/TransactionDetailModal';
 import WeeklyOutflowDetailModal from '../components/WeeklyOutflowDetailModal';
 import { NotificationPermissionCard } from '../components/NotificationPermissionCard';
+import { AppAlertsModal } from '../components/AppAlertsModal';
+import { NotificationPreferencesModal } from '../components/NotificationPreferencesModal';
 import { isImageAvatarUri } from '../utils/profileBudgetUtils';
+import { isFutureInstallment } from '../utils/installmentUtils';
 
 const formatCompact = (value: number): string => {
   if (value >= 1000) {
@@ -19,11 +22,23 @@ const formatCompact = (value: number): string => {
 
 export default function HomeScreen({ navigation }: any) {
   const { user } = useAuth();
-  const { totalBalance, totalIncome, totalExpenses, transactions, weeklyData } = useFinance();
+  const {
+    totalBalance,
+    totalIncome,
+    totalExpenses,
+    futureInstallmentsTotal,
+    transactions,
+    weeklyData,
+    appAlerts,
+    unreadAlertsCount,
+    dismissAlert,
+  } = useFinance();
   const firstName = user?.name ? user.name.split(' ')[0] : 'Usuário';
   const userInitial = user?.name ? user.name.trim().charAt(0).toUpperCase() : 'U';
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [isWeeklyModalOpen, setIsWeeklyModalOpen] = useState(false);
+  const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
+  const [isPrefsModalOpen, setIsPrefsModalOpen] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
 
   useEffect(() => {
@@ -36,7 +51,8 @@ export default function HomeScreen({ navigation }: any) {
   const isOverIncome = userIncome > 0 && totalExpenses > userIncome;
   const isNearIncome = userIncome > 0 && !isOverIncome && totalExpenses >= userIncome * 0.85;
 
-  const recent = transactions.slice(0, 3);
+  const recent = transactions.filter(t => !isFutureInstallment(t)).slice(0, 4);
+  const topAlert = appAlerts[0] || null;
   const totalWeekExpense = weeklyData.reduce((acc, d) => acc + d.amount, 0);
 
   return (
@@ -46,26 +62,73 @@ export default function HomeScreen({ navigation }: any) {
           <Text style={styles.welcomeLabel}>BEM-VINDO</Text>
           <Text style={styles.userName}>Olá, {firstName}</Text>
         </View>
-        <TouchableOpacity
-          style={styles.avatarButton}
-          activeOpacity={0.8}
-          accessibilityLabel="Abrir Perfil"
-          onPress={() => navigation?.navigate?.('Perfil')}>
-          {showImageAvatar ? (
-            <Image
-              source={{ uri: user!.avatarUrl! }}
-              style={styles.avatarImage}
-              onError={() => setAvatarLoadError(true)}
-            />
-          ) : user?.avatarUrl && !isImageAvatarUri(user.avatarUrl) ? (
-            <Text style={styles.avatarEmoji}>{user.avatarUrl}</Text>
-          ) : (
-            <Text style={styles.avatarInitial}>{userInitial}</Text>
-          )}
-        </TouchableOpacity>
+        <View style={styles.headerRight}>
+          <TouchableOpacity
+            style={styles.bellButton}
+            activeOpacity={0.8}
+            accessibilityLabel="Abrir Central de Alertas"
+            onPress={() => setIsAlertsModalOpen(true)}>
+            <Text style={styles.bellIcon}>🔔</Text>
+            {unreadAlertsCount > 0 ? (
+              <View style={styles.bellBadge}>
+                <Text style={styles.bellBadgeText}>
+                  {unreadAlertsCount > 9 ? '9+' : unreadAlertsCount}
+                </Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.avatarButton}
+            activeOpacity={0.8}
+            accessibilityLabel="Abrir Perfil"
+            onPress={() => navigation?.navigate?.('Perfil')}>
+            {showImageAvatar ? (
+              <Image
+                source={{ uri: user!.avatarUrl! }}
+                style={styles.avatarImage}
+                onError={() => setAvatarLoadError(true)}
+              />
+            ) : user?.avatarUrl && !isImageAvatarUri(user.avatarUrl) ? (
+              <Text style={styles.avatarEmoji}>{user.avatarUrl}</Text>
+            ) : (
+              <Text style={styles.avatarInitial}>{userInitial}</Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
       <NotificationPermissionCard />
+
+      {/* Alerta inteligente prioritário (Parcelas restantes ou Limite) */}
+      {topAlert ? (
+        <View
+          style={[
+            styles.appAlertBanner,
+            topAlert.severity === 'danger'
+              ? styles.appAlertDanger
+              : topAlert.severity === 'warning'
+                ? styles.appAlertWarning
+                : styles.appAlertInfo,
+          ]}>
+          <View style={styles.appAlertTopRow}>
+            <Text style={styles.appAlertKind}>
+              {topAlert.kind === 'INSTALLMENT_PROGRESS' ? '📅 PARCELAMENTO' : '⚠️ LIMITE DE GASTOS'}
+            </Text>
+            <View style={styles.appAlertActions}>
+              <TouchableOpacity onPress={() => setIsAlertsModalOpen(true)}>
+                <Text style={styles.appAlertSeeAll}>
+                  Ver alertas ({unreadAlertsCount})
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => void dismissAlert(topAlert.id)}>
+                <Text style={styles.appAlertDismiss}>✕</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+          <Text style={styles.appAlertTitle}>{topAlert.title}</Text>
+          <Text style={styles.appAlertDesc}>{topAlert.message}</Text>
+        </View>
+      ) : null}
 
       {/* Alerta de Gastos Superiores à Renda */}
       {isOverIncome && (
@@ -120,6 +183,11 @@ export default function HomeScreen({ navigation }: any) {
             </Text>
           </View>
         </View>
+        {futureInstallmentsTotal > 0 ? (
+          <Text style={styles.futureInstallmentsNote}>
+            + {futureInstallmentsTotal.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} em parcelas futuras
+          </Text>
+        ) : null}
       </View>
 
       {/* Cartão de Saídas Semanais Dinâmico */}
@@ -199,8 +267,17 @@ export default function HomeScreen({ navigation }: any) {
             <View style={styles.categorySquircle}>
               <Text style={styles.categorySymbol}>•</Text>
             </View>
-            <View>
-              <Text style={styles.txTitle}>{tx.title}</Text>
+            <View style={{ flex: 1 }}>
+              <View style={styles.txTitleRow}>
+                <Text style={styles.txTitle}>{tx.title}</Text>
+                {tx.installmentTotal && tx.installmentTotal > 1 ? (
+                  <View style={styles.txInstBadge}>
+                    <Text style={styles.txInstBadgeText}>
+                      {tx.installmentNumber || 1}/{tx.installmentTotal}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
               <Text style={styles.txTime}>{tx.bankName} • {tx.timeFormatted}</Text>
             </View>
           </View>
@@ -213,6 +290,16 @@ export default function HomeScreen({ navigation }: any) {
 
       <TransactionDetailModal transaction={selectedTx} onClose={() => setSelectedTx(null)} />
       <WeeklyOutflowDetailModal visible={isWeeklyModalOpen} onClose={() => setIsWeeklyModalOpen(false)} />
+      <AppAlertsModal
+        visible={isAlertsModalOpen}
+        onClose={() => setIsAlertsModalOpen(false)}
+        onNavigateScreen={screen => navigation?.navigate?.(screen)}
+        onOpenPreferences={() => setIsPrefsModalOpen(true)}
+      />
+      <NotificationPreferencesModal
+        visible={isPrefsModalOpen}
+        onClose={() => setIsPrefsModalOpen(false)}
+      />
     </ScrollView>
   );
 }
@@ -229,6 +316,59 @@ const styles = StyleSheet.create({
   },
   welcomeLabel: { color: Colors.textSecondary, fontSize: 11, fontWeight: '600', letterSpacing: 1 },
   userName: { color: Colors.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 2 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bellButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Colors.surfaceCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
+  bellIcon: { fontSize: 17 },
+  bellBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: Colors.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+  },
+  bellBadgeText: { color: '#000000', fontSize: 10, fontWeight: '900' },
+  appAlertBanner: {
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  appAlertInfo: { backgroundColor: Colors.surfaceCard, borderColor: Colors.primary },
+  appAlertWarning: { backgroundColor: 'rgba(245, 158, 11, 0.1)', borderColor: 'rgba(245, 158, 11, 0.45)' },
+  appAlertDanger: { backgroundColor: 'rgba(248, 113, 113, 0.12)', borderColor: 'rgba(248, 113, 113, 0.5)' },
+  appAlertTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  appAlertKind: { color: Colors.primary, fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+  appAlertActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  appAlertSeeAll: { color: Colors.primaryLight, fontSize: 11, fontWeight: '700' },
+  appAlertDismiss: { color: Colors.textMuted, fontSize: 13, fontWeight: '800' },
+  appAlertTitle: { color: Colors.textPrimary, fontSize: 13, fontWeight: '800', marginBottom: 2 },
+  appAlertDesc: { color: Colors.textSecondary, fontSize: 11, lineHeight: 16 },
+  futureInstallmentsNote: { color: Colors.textMuted, fontSize: 11, marginTop: 10, fontWeight: '600' },
+  txTitleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  txInstBadge: {
+    backgroundColor: Colors.primaryMuted,
+    borderWidth: 1,
+    borderColor: Colors.primary,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+  },
+  txInstBadgeText: { color: Colors.primary, fontSize: 9, fontWeight: '800' },
   avatarButton: {
     width: 44,
     height: 44,

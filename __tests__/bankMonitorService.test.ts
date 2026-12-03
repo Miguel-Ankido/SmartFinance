@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules, Platform } from 'react-native';
 import {
   getAvailableBanks,
+  collectActivePackages,
   sendMonitoredPackagesToNative,
   saveAndSyncMonitoredBanks,
   loadAndSyncMonitoredBanks,
@@ -14,10 +15,10 @@ describe('bankMonitorService', () => {
   });
 
   describe('getAvailableBanks', () => {
-    it('returns the 6 supported banks for non-admin users without shell', () => {
+    it('returns the 13 supported banks and wallets for non-admin users without shell', () => {
       const banks = getAvailableBanks(false);
 
-      expect(banks).toHaveLength(6);
+      expect(banks).toHaveLength(13);
       expect(banks.map(b => b.packageName)).toEqual([
         'com.nu.production',
         'com.picpay',
@@ -25,6 +26,13 @@ describe('bankMonitorService', () => {
         'com.itau',
         'br.com.bb.android',
         'br.com.santander.usuario',
+        'com.bradesco',
+        'br.com.gabba.Caixa',
+        'com.c6bank.app',
+        'com.mercadopago.wallet',
+        'br.com.uol.ps.myaccount',
+        'com.google.android.apps.walletnfcrel',
+        'com.samsung.android.spay',
       ]);
       expect(banks.some(b => b.packageName === 'com.android.shell')).toBe(false);
       expect(banks.every(b => b.isEnabled)).toBe(true);
@@ -33,11 +41,26 @@ describe('bankMonitorService', () => {
     it('injects "Emulador ADB (Shell)" with com.android.shell when isAdmin is true', () => {
       const banks = getAvailableBanks(true);
 
-      expect(banks).toHaveLength(7);
+      expect(banks).toHaveLength(14);
       const shellBank = banks.find(b => b.packageName === 'com.android.shell');
       expect(shellBank).toBeDefined();
       expect(shellBank?.name).toBe('Emulador ADB (Shell)');
       expect(shellBank?.id).toBe('shell');
+    });
+
+    it('expands aliasPackages when collecting active packages', () => {
+      const banks = getAvailableBanks(false, {
+        'com.nu.production': false,
+        'com.itau': true,
+      });
+      const active = collectActivePackages(banks);
+
+      expect(active).not.toContain('com.nu.production');
+      expect(active).toContain('com.itau');
+      expect(active).toContain('com.itau.pers');
+      expect(active).toContain('com.itau.iti');
+      expect(active).toContain('com.santander.app');
+      expect(active).toContain('com.samsung.android.spay');
     });
 
     it('applies saved preferences to bank enabled status', () => {
@@ -123,7 +146,7 @@ describe('bankMonitorService', () => {
 
       const banks = await loadAndSyncMonitoredBanks(false);
 
-      expect(banks).toHaveLength(6);
+      expect(banks).toHaveLength(13);
       const nu = banks.find(b => b.packageName === 'com.nu.production');
       const picpay = banks.find(b => b.packageName === 'com.picpay');
       expect(nu?.isEnabled).toBe(true);

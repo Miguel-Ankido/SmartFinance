@@ -14,6 +14,10 @@ export const BANK_CONFIGS: BankConfig[] = [
   { name: 'C6 Bank', color: '#242424', textColor: '#ffffff' },
   { name: 'Caixa', color: '#0066B3', textColor: '#ffffff' },
   { name: 'Banco do Brasil', color: '#F8D117', textColor: '#003882' },
+  { name: 'Mercado Pago', color: '#009EE3', textColor: '#ffffff' },
+  { name: 'PagBank', color: '#00A868', textColor: '#ffffff' },
+  { name: 'Google Wallet', color: '#4285F4', textColor: '#ffffff' },
+  { name: 'Samsung Wallet', color: '#1428A0', textColor: '#ffffff' },
   { name: 'Dinheiro', color: '#10B981', textColor: '#ffffff' },
 ];
 

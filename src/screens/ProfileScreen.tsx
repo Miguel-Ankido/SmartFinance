@@ -10,6 +10,9 @@ import ManageBanksModal from '../components/ManageBanksModal';
 import ManageAccountsModal from '../components/ManageAccountsModal';
 import ExportReportModal from '../components/ExportReportModal';
 import EditProfileModal from '../components/EditProfileModal';
+import { NotificationDiagnosticsModal } from '../components/NotificationDiagnosticsModal';
+import { NotificationPreferencesModal } from '../components/NotificationPreferencesModal';
+import { AppAlertsModal } from '../components/AppAlertsModal';
 import {
   loadAndSyncMonitoredBanks,
   saveAndSyncMonitoredBanks,
@@ -24,9 +27,13 @@ export default function ProfileScreen() {
   const isAdmin = user?.role === 'admin';
   const {
     hasPermission,
+    isServiceConnected,
     requestPermission,
+    refreshListenerStatus,
     transactions,
     accounts,
+    unreadAlertsCount,
+    notificationPreferences,
     isCaptureNotificationEnabled,
     setCaptureNotificationEnabled,
   } = useFinance();
@@ -35,6 +42,9 @@ export default function ProfileScreen() {
   const [isManageAccountsOpen, setIsManageAccountsOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const [isAlertPrefsOpen, setIsAlertPrefsOpen] = useState(false);
+  const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
 
   const loadMonitoredBanks = useCallback(async () => {
     try {
@@ -187,17 +197,105 @@ export default function ProfileScreen() {
         <View style={styles.optionLeft}>
           <Text style={styles.optionTitle}>Captura em Segundo Plano</Text>
           <Text style={styles.optionSubtitle}>
-            {hasPermission ? 'Serviço ativo e interceptando alertas' : 'Acesso a notificações desativado'}
+            {hasPermission && isServiceConnected
+              ? 'Serviço ativo e interceptando alertas'
+              : hasPermission
+                ? 'Permissão ativa, mas serviço desconectado'
+                : 'Acesso a notificações desativado'}
           </Text>
         </View>
         <TouchableOpacity
-          style={[styles.statusPill, hasPermission ? styles.pillActive : styles.pillInactive]}
-          onPress={requestPermission}>
-          <Text style={[styles.pillText, hasPermission && styles.pillTextActive]}>
-            {hasPermission ? 'ATIVO' : 'HABILITAR'}
+          style={[
+            styles.statusPill,
+            hasPermission && isServiceConnected
+              ? styles.pillActive
+              : hasPermission
+                ? styles.pillWarning
+                : styles.pillInactive,
+          ]}
+          onPress={() => {
+            if (!hasPermission) {
+              requestPermission();
+            } else if (!isServiceConnected) {
+              setIsDiagnosticsOpen(true);
+            } else {
+              void refreshListenerStatus();
+            }
+          }}>
+          <Text
+            style={[
+              styles.pillText,
+              hasPermission && isServiceConnected
+                ? styles.pillTextActive
+                : hasPermission
+                  ? styles.pillTextWarning
+                  : undefined,
+            ]}>
+            {hasPermission && isServiceConnected
+              ? 'ATIVO'
+              : hasPermission
+                ? 'DESCONECTADO'
+                : 'HABILITAR'}
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* Controle de Notificações e Alertas do App */}
+      <TouchableOpacity
+        style={styles.optionCard}
+        activeOpacity={0.7}
+        onPress={() => setIsAlertPrefsOpen(true)}>
+        <View style={styles.optionLeft}>
+          <View style={styles.optionTitleRow}>
+            <Text style={styles.optionTitle}>Controle de Notificações</Text>
+            <Text style={styles.badgeHint}>PREFERÊNCIAS ⚙</Text>
+          </View>
+          <Text style={styles.optionSubtitle}>
+            Parcelas ({notificationPreferences.alert_installments_enabled ? 'ON' : 'OFF'}) • Limite{' '}
+            {notificationPreferences.alert_limit_enabled
+              ? `${notificationPreferences.limit_alert_threshold}%`
+              : 'OFF'}{' '}
+            • Barra ({notificationPreferences.local_push_enabled ? 'ON' : 'OFF'})
+          </Text>
+        </View>
+        <Text style={styles.optionValueText}>EDITAR</Text>
+      </TouchableOpacity>
+
+      {/* Central de Alertas */}
+      <TouchableOpacity
+        style={styles.optionCard}
+        activeOpacity={0.7}
+        onPress={() => setIsAlertsModalOpen(true)}>
+        <View style={styles.optionLeft}>
+          <View style={styles.optionTitleRow}>
+            <Text style={styles.optionTitle}>Central de Alertas</Text>
+            <Text style={styles.badgeHint}>PARCELAS &amp; LIMITES 🔔</Text>
+          </View>
+          <Text style={styles.optionSubtitle}>
+            {unreadAlertsCount === 0
+              ? 'Nenhum aviso pendente no momento'
+              : `${unreadAlertsCount} ${unreadAlertsCount === 1 ? 'aviso ativo' : 'avisos ativos'}`}
+          </Text>
+        </View>
+        <Text style={styles.optionValueText}>{unreadAlertsCount}</Text>
+      </TouchableOpacity>
+
+      {/* Diagnóstico de Notificações */}
+      <TouchableOpacity
+        style={styles.optionCard}
+        activeOpacity={0.7}
+        onPress={() => setIsDiagnosticsOpen(true)}>
+        <View style={styles.optionLeft}>
+          <View style={styles.optionTitleRow}>
+            <Text style={styles.optionTitle}>Diagnóstico de Notificações</Text>
+            <Text style={styles.badgeHint}>TESTE & LOGS</Text>
+          </View>
+          <Text style={styles.optionSubtitle}>
+            Ver logs brutos recebidos, simular compra e checar bateria Samsung
+          </Text>
+        </View>
+        <Text style={styles.optionValueText}>ABRIR</Text>
+      </TouchableOpacity>
 
       {/* Alertas e Notificações do Próprio SyncPay */}
       <View style={styles.optionCard}>
@@ -320,6 +418,22 @@ export default function ProfileScreen() {
       <EditProfileModal
         visible={isEditProfileOpen}
         onClose={() => setIsEditProfileOpen(false)}
+      />
+
+      <NotificationDiagnosticsModal
+        visible={isDiagnosticsOpen}
+        onClose={() => setIsDiagnosticsOpen(false)}
+      />
+
+      <NotificationPreferencesModal
+        visible={isAlertPrefsOpen}
+        onClose={() => setIsAlertPrefsOpen(false)}
+      />
+
+      <AppAlertsModal
+        visible={isAlertsModalOpen}
+        onClose={() => setIsAlertsModalOpen(false)}
+        onOpenPreferences={() => setIsAlertPrefsOpen(true)}
       />
     </ScrollView>
   );
@@ -445,9 +559,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   pillActive: { backgroundColor: Colors.primaryMuted, borderColor: Colors.primary },
+  pillWarning: { backgroundColor: 'rgba(250, 204, 21, 0.14)', borderColor: '#facc15' },
   pillInactive: { backgroundColor: 'rgba(248, 113, 113, 0.12)', borderColor: Colors.expense },
   pillText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.5, color: Colors.expense },
   pillTextActive: { color: Colors.primary },
+  pillTextWarning: { color: '#facc15' },
   optionValueText: { color: Colors.primary, fontSize: 12, fontWeight: '700' },
   optionSecureText: { color: Colors.income, fontSize: 11, fontWeight: '800', letterSpacing: 0.5 },
   exportBadge: {

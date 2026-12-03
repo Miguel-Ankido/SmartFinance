@@ -1,11 +1,15 @@
 package com.smartfinance
 
+import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -13,12 +17,15 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.ByteArrayOutputStream
@@ -38,33 +45,52 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
         const val MODULE_NAME = "NotificationModule"
         private const val PICK_PROFILE_IMAGE_REQUEST = 9102
         private const val MAX_AVATAR_DIMENSION_PX = 256
+
+        @Volatile
         private var eventEmitterContext: ReactApplicationContext? = null
 
-        fun sendEvent(eventName: String, params: WritableMap?) {
+        @Volatile
+        private var activeJsListeners: Int = 0
+
+        fun sendEvent(eventName: String, params: WritableMap?): Boolean {
             val context = eventEmitterContext
-            if (context == null) {
-                Log.w(MODULE_NAME, "eventEmitterContext nulo ao tentar emitir evento: $eventName")
-                return
+            if (context == null || !context.hasActiveReactInstance() || activeJsListeners <= 0) {
+                Log.w(
+                    MODULE_NAME,
+                    "JS indisponível para emitir '$eventName' (context=${context != null}, active=${context?.hasActiveReactInstance()}, listeners=$activeJsListeners)",
+                )
+                return false
             }
-            try {
+            return try {
                 context
                     .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                     ?.emit(eventName, params)
                 Log.i(MODULE_NAME, "Evento emitido com sucesso para o JS: $eventName")
+                true
             } catch (e: Exception) {
                 Log.e(MODULE_NAME, "Falha ao emitir evento $eventName: ${e.message}", e)
+                false
             }
         }
 
-        fun sendEventToJS(packageName: String, title: String, text: String, postTime: Long) {
-            Log.d(MODULE_NAME, "sendEventToJS chamado: pkg=$packageName, title=$title, text=$text")
+        fun sendEventToJS(
+            packageName: String,
+            title: String,
+            text: String,
+            postTime: Long,
+            queueId: Long = -1L,
+            logId: Long = -1L,
+        ): Boolean {
+            Log.d(MODULE_NAME, "sendEventToJS chamado: pkg=$packageName, queueId=$queueId, logId=$logId")
             val params = Arguments.createMap().apply {
                 putString("packageName", packageName)
                 putString("title", title)
                 putString("text", text)
                 putDouble("postTime", postTime.toDouble())
+                if (queueId > 0) putDouble("queueId", queueId.toDouble())
+                if (logId > 0) putDouble("logId", logId.toDouble())
             }
-            sendEvent("onNotificationReceived", params)
+            return sendEvent("onNotificationReceived", params)
         }
     }
 
@@ -110,6 +136,10 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
         reactContext.removeActivityEventListener(activityEventListener)
         pickerPromise?.resolve(null)
         pickerPromise = null
+        activeJsListeners = 0
+        if (eventEmitterContext === reactContext) {
+            eventEmitterContext = null
+        }
         super.invalidate()
     }
 
@@ -203,12 +233,45 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
         return "data:image/jpeg;base64,$base64"
     }
 
+    private fun hasNotificationListenerAccess(): Boolean {
+        val packageName = reactContext.packageName
+        val enabledByCompat = try {
+            NotificationManagerCompat.getEnabledListenerPackages(reactContext).contains(packageName)
+        } catch (_: Exception) {
+            false
+        }
+        val enabledBySecure = try {
+            val flat = Settings.Secure.getString(reactContext.contentResolver, "enabled_notification_listeners")
+            flat?.contains(packageName) == true
+        } catch (_: Exception) {
+            false
+        }
+        return enabledByCompat || enabledBySecure
+    }
+
+    private fun hasPostNotificationsPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(reactContext, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            NotificationManagerCompat.from(reactContext).areNotificationsEnabled()
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val pm = reactContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(reactContext.packageName) ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     @ReactMethod
     fun isNotificationPermissionGranted(promise: Promise) {
         try {
-            val packageName = reactContext.packageName
-            val packagesWithAccess = NotificationManagerCompat.getEnabledListenerPackages(reactContext)
-            promise.resolve(packagesWithAccess.contains(packageName))
+            promise.resolve(hasNotificationListenerAccess())
         } catch (e: Exception) {
             promise.reject("PERMISSION_ERROR", e.message)
         }
@@ -216,10 +279,94 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun requestNotificationPermission() {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+        } catch (e: Exception) {
+            Log.w(MODULE_NAME, "Fallback ao abrir configurações gerais: ${e.message}")
+            try {
+                val fallbackIntent = Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(fallbackIntent)
+            } catch (_: Exception) {
+            }
         }
-        reactContext.startActivity(intent)
+    }
+
+    @ReactMethod
+    fun getListenerStatus(promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            val packages = NotificationService.loadActivePackages(reactContext)
+            val packagesArr = Arguments.createArray().apply {
+                packages.sorted().forEach { pushString(it) }
+            }
+            val status = Arguments.createMap().apply {
+                putBoolean("permissionGranted", hasNotificationListenerAccess())
+                putBoolean("serviceConnected", NotificationService.isConnected)
+                putDouble("lastConnectedAt", NotificationService.lastConnectedAt.toDouble())
+                putDouble("lastNotificationAt", NotificationService.lastNotificationAt.toDouble())
+                putBoolean("postNotificationsGranted", hasPostNotificationsPermission())
+                putBoolean("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations())
+                putArray("activePackages", packagesArr)
+                putInt("pendingQueueCount", db.getPendingNotificationsCount())
+                putInt("androidSdkInt", Build.VERSION.SDK_INT)
+                putString("deviceManufacturer", Build.MANUFACTURER ?: "")
+                putString("deviceModel", Build.MODEL ?: "")
+            }
+            promise.resolve(status)
+        } catch (e: Exception) {
+            promise.reject("LISTENER_STATUS_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun requestServiceRebind(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                NotificationListenerService.requestRebind(
+                    ComponentName(reactContext, NotificationService::class.java),
+                )
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.w(MODULE_NAME, "Erro ao solicitar requestRebind: ${e.message}", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun openAppSettings(promise: Promise) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${reactContext.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("APP_SETTINGS_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun openBatteryOptimizationSettings(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+                promise.resolve(true)
+                return
+            }
+            openAppSettings(promise)
+        } catch (_: Exception) {
+            openAppSettings(promise)
+        }
     }
 
     @ReactMethod
@@ -249,6 +396,36 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
                 txMap.getString("account_id")
             } else null
 
+            val paymentMethod = if (txMap.hasKey("paymentMethod") && !txMap.isNull("paymentMethod")) {
+                txMap.getString("paymentMethod") ?: "PIX"
+            } else if (txMap.hasKey("payment_method") && !txMap.isNull("payment_method")) {
+                txMap.getString("payment_method") ?: "PIX"
+            } else "PIX"
+
+            val installmentGroupId = if (txMap.hasKey("installmentGroupId") && !txMap.isNull("installmentGroupId")) {
+                txMap.getString("installmentGroupId")
+            } else if (txMap.hasKey("installment_group_id") && !txMap.isNull("installment_group_id")) {
+                txMap.getString("installment_group_id")
+            } else null
+
+            val installmentNumber = if (txMap.hasKey("installmentNumber") && !txMap.isNull("installmentNumber")) {
+                txMap.getDouble("installmentNumber").toInt()
+            } else if (txMap.hasKey("installment_number") && !txMap.isNull("installment_number")) {
+                txMap.getDouble("installment_number").toInt()
+            } else null
+
+            val installmentTotal = if (txMap.hasKey("installmentTotal") && !txMap.isNull("installmentTotal")) {
+                txMap.getDouble("installmentTotal").toInt()
+            } else if (txMap.hasKey("installment_total") && !txMap.isNull("installment_total")) {
+                txMap.getDouble("installment_total").toInt()
+            } else null
+
+            val installmentTotalAmount = if (txMap.hasKey("installmentTotalAmount") && !txMap.isNull("installmentTotalAmount")) {
+                txMap.getDouble("installmentTotalAmount")
+            } else if (txMap.hasKey("installment_total_amount") && !txMap.isNull("installment_total_amount")) {
+                txMap.getDouble("installment_total_amount")
+            } else null
+
             val success = db.insertTransaction(
                 id = txMap.getString("id") ?: UUID.randomUUID().toString(),
                 userId = userId,
@@ -261,7 +438,12 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
                 timestamp = timestamp,
                 timeFormatted = timeFormat.format(dateObj),
                 dateFormatted = dateFormat.format(dateObj),
-                accountId = accountId
+                accountId = accountId,
+                paymentMethod = paymentMethod,
+                installmentGroupId = installmentGroupId,
+                installmentNumber = installmentNumber,
+                installmentTotal = installmentTotal,
+                installmentTotalAmount = installmentTotalAmount,
             )
             promise.resolve(success)
         } catch (e: Exception) {
@@ -298,6 +480,17 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(success)
         } catch (e: Exception) {
             promise.reject("DB_DELETE_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun deleteInstallmentGroup(groupId: String, userId: String?, promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            val success = db.deleteInstallmentGroup(groupId, userId)
+            promise.resolve(success)
+        } catch (e: Exception) {
+            promise.reject("DB_DELETE_GROUP_ERROR", e.message)
         }
     }
 
@@ -454,8 +647,8 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
                     newSet.add(pkg.trim())
                 }
             }
-            NotificationService.activePackages = newSet
-            Log.i(MODULE_NAME, "updateMonitoredPackages atualizado. Total de pacotes ativos: ${newSet.size} -> $newSet")
+            NotificationService.saveActivePackages(reactContext, newSet)
+            Log.i(MODULE_NAME, "updateMonitoredPackages atualizado e persistido. Total: ${newSet.size} -> $newSet")
             promise.resolve(true)
         } catch (e: Exception) {
             Log.e(MODULE_NAME, "Erro ao atualizar pacotes monitorados: ${e.message}", e)
@@ -467,12 +660,108 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
     fun getActiveMonitoredPackages(promise: Promise) {
         try {
             val array = Arguments.createArray()
-            NotificationService.activePackages.forEach {
+            NotificationService.loadActivePackages(reactContext).forEach {
                 array.pushString(it)
             }
             promise.resolve(array)
         } catch (e: Exception) {
             promise.reject("GET_PACKAGES_ERROR", e.message)
+        }
+    }
+
+    // --- PENDING QUEUE & DIAGNOSTIC LOGS ---
+    @ReactMethod
+    fun getPendingNotifications(promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.getPendingNotifications(50))
+        } catch (e: Exception) {
+            promise.reject("QUEUE_READ_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun markPendingNotificationsProcessed(ids: ReadableArray, promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.markPendingNotificationsProcessed(ids))
+        } catch (e: Exception) {
+            promise.reject("QUEUE_ACK_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun getNotificationLogs(limit: Int, promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.getNotificationLogs(limit))
+        } catch (e: Exception) {
+            promise.reject("LOGS_READ_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun updateNotificationLogStatus(
+        logId: Double,
+        status: String,
+        reason: String?,
+        parsedSummary: String?,
+        promise: Promise,
+    ) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.updateNotificationLog(logId.toLong(), status, reason, parsedSummary))
+        } catch (e: Exception) {
+            promise.reject("LOGS_UPDATE_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun clearNotificationLogs(promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.clearNotificationLogs())
+        } catch (e: Exception) {
+            promise.reject("LOGS_CLEAR_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun simulateBankNotification(packageName: String, title: String, text: String, promise: Promise) {
+        try {
+            val cleanPkg = packageName.trim().ifBlank { "com.nu.production" }
+            val (logId, queueId) = NotificationService.processIncomingNotification(
+                context = reactContext,
+                originalPackageName = cleanPkg,
+                rawTitle = title,
+                rawText = text,
+                postTime = System.currentTimeMillis(),
+                tag = null,
+                notificationKey = "sim-${System.currentTimeMillis()}",
+                isSimulated = true,
+            )
+            val result = Arguments.createMap().apply {
+                putDouble("logId", logId.toDouble())
+                if (queueId != null && queueId > 0) {
+                    putDouble("queueId", queueId.toDouble())
+                    putBoolean("queued", true)
+                } else {
+                    putBoolean("queued", false)
+                }
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.reject("SIMULATE_NOTIFICATION_ERROR", e.message)
+        }
+    }
+
+    @ReactMethod
+    fun getUnsyncedTransactions(userId: String?, promise: Promise) {
+        try {
+            val db = AppDatabaseHelper.getInstance(reactContext)
+            promise.resolve(db.getUnsyncedTransactionsForUser(userId))
+        } catch (e: Exception) {
+            promise.reject("UNSYNCED_READ_ERROR", e.message)
         }
     }
 
@@ -608,6 +897,12 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun postLocalNotification(title: String, message: String, promise: Promise) {
         try {
+            if (!hasPostNotificationsPermission()) {
+                Log.w(MODULE_NAME, "Permissão POST_NOTIFICATIONS ausente; notificação local ignorada.")
+                promise.resolve(false)
+                return
+            }
+
             createNotificationChannel()
 
             val intent = Intent(reactContext, MainActivity::class.java).apply {
@@ -644,16 +939,20 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun areNotificationsEnabled(promise: Promise) {
         try {
-            val enabled = NotificationManagerCompat.from(reactContext).areNotificationsEnabled()
-            promise.resolve(enabled)
+            promise.resolve(hasPostNotificationsPermission())
         } catch (e: Exception) {
             promise.resolve(false)
         }
     }
 
     @ReactMethod
-    fun addListener(eventName: String?) {}
+    fun addListener(eventName: String?) {
+        activeJsListeners += 1
+    }
 
     @ReactMethod
-    fun removeListeners(count: Int?) {}
+    fun removeListeners(count: Int?) {
+        val dec = count ?: 1
+        activeJsListeners = (activeJsListeners - dec).coerceAtLeast(0)
+    }
 }

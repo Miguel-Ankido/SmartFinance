@@ -56,13 +56,60 @@ export interface Transaction {
   title: string;
   amount: number;
   type: TransactionType;
+  paymentMethod?: 'PIX' | 'DEBIT' | 'CREDIT' | 'TRANSFER' | 'CASH';
   category: CategoryId;
   bankName: string;
   note?: string;
+  installmentGroupId?: string;
+  installmentNumber?: number;
+  installmentTotal?: number;
+  installmentTotalAmount?: number;
   timestamp: number;
   timeFormatted: string;
   dateFormatted: string;
   dateGroup: 'TODAY' | 'YESTERDAY' | 'PAST';
+}
+
+export interface NotificationPreferences {
+  alert_installments_enabled: boolean;
+  alert_limit_enabled: boolean;
+  limit_alert_threshold: number;
+  local_push_enabled: boolean;
+  updated_at?: string;
+}
+
+export type AppAlertKind =
+  | 'INSTALLMENT_PROGRESS'
+  | 'BUDGET_LIMIT_WARNING'
+  | 'BUDGET_LIMIT_EXCEEDED';
+
+export type AppAlertSeverity = 'info' | 'warning' | 'danger';
+
+export interface AppAlert {
+  id: string;
+  kind: AppAlertKind;
+  severity: AppAlertSeverity;
+  title: string;
+  message: string;
+  targetScreen?: 'Extrato' | 'Limites';
+  targetTabWeb?: 'transactions' | 'budgets';
+  relatedId?: string;
+  createdAt: number;
+}
+
+export interface InstallmentPlanSummary {
+  groupId: string;
+  title: string;
+  bankName: string;
+  category: CategoryId;
+  totalAmount: number;
+  totalInstallments: number;
+  paidOrCurrentCount: number;
+  remainingCount: number;
+  remainingAmount: number;
+  currentInstallment: number;
+  currentAmount: number;
+  nextDueDate: number | null;
 }
 
 export interface BankCategoryExpense {
@@ -105,6 +152,7 @@ export interface MonitoredBank {
   id: string;
   name: string;
   packageName: string;
+  aliasPackages?: string[];
   isEnabled: boolean;
   color: string;
 }

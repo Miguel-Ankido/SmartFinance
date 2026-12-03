@@ -118,6 +118,18 @@ export default function TransactionDetailModal({ transaction, onClose }: Transac
               <Text style={[styles.value, { color: Colors.primary }]}>{currentTx.bankName}</Text>
             </View>
 
+            {currentTx.installmentTotal && currentTx.installmentTotal > 1 ? (
+              <View style={styles.infoRow}>
+                <Text style={styles.label}>Parcelamento</Text>
+                <Text style={[styles.value, { color: Colors.primary }]}>
+                  Parcela {currentTx.installmentNumber || 1}/{currentTx.installmentTotal}
+                  {currentTx.installmentTotalAmount
+                    ? ` (Total ${currentTx.installmentTotalAmount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })})`
+                    : ''}
+                </Text>
+              </View>
+            ) : null}
+
             {currentTx.note ? (
               <View style={styles.noteBox}>
                 <Text style={styles.noteLabel}>Texto Original / Observação:</Text>

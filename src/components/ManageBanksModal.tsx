@@ -12,7 +12,7 @@ import {
 import { Colors } from '../theme/colors';
 import { MonitoredBank } from '../types/finance';
 import { useAuth } from '../context/AuthContext';
-import { ADB_SHELL_BANK } from '../services/bankMonitorService';
+import { ADB_SHELL_BANK, collectActivePackages } from '../services/bankMonitorService';
 
 interface ManageBanksModalProps {
   visible: boolean;
@@ -51,10 +51,8 @@ export default function ManageBanksModal({
   const activeCount = displayedBanks.filter(b => b.isEnabled).length;
 
   const handleDone = async () => {
-    // 3. Sincronização: extrai apenas os pacotes dos bancos ativos
-    const activePackages = displayedBanks
-      .filter(b => b.isEnabled)
-      .map(b => b.packageName);
+    // 3. Sincronização: extrai pacotes principais e aliases dos bancos ativos
+    const activePackages = collectActivePackages(displayedBanks);
 
     const notificationModule = NativeModules?.NotificationModule;
     if (notificationModule?.updateMonitoredPackages) {

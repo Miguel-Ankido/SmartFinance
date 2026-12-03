@@ -10,11 +10,16 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  Switch,
 } from 'react-native';
 import { Colors } from '../theme/colors';
 import { Transaction, CategoryId, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
 import { BANK_CONFIGS } from '../utils/bankColors';
+import {
+  splitInstallmentAmounts,
+  stripInstallmentSuffix,
+} from '../utils/installmentUtils';
 
 interface EditTransactionModalProps {
   transaction: Transaction | null;
@@ -58,13 +63,21 @@ function parseInputDate(dateStr: string, originalTimestamp: number): number {
   return originalTimestamp;
 }
 
+const INSTALLMENT_PRESETS = [2, 3, 4, 5, 6, 10, 12];
+
 export default function EditTransactionModal({
   transaction,
   visible,
   onClose,
   onSaved,
 }: EditTransactionModalProps) {
-  const { updateTransaction, deleteTransaction, accounts } = useFinance();
+  const {
+    updateTransaction,
+    deleteTransaction,
+    convertTransactionToInstallments,
+    deleteInstallmentGroup,
+    accounts,
+  } = useFinance();
 
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [title, setTitle] = useState('');
@@ -74,8 +87,16 @@ export default function EditTransactionModal({
   const [selectedBank, setSelectedBank] = useState<string>('Nubank');
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
+  const [convertToInstallments, setConvertToInstallments] = useState(false);
+  const [installmentsStr, setInstallmentsStr] = useState('5');
   const [errorMsg, setErrorMsg] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  const isExistingInstallment = Boolean(
+    transaction?.installmentGroupId &&
+      transaction?.installmentTotal &&
+      transaction.installmentTotal > 1,
+  );
 
   useEffect(() => {
     if (transaction) {
@@ -87,11 +108,20 @@ export default function EditTransactionModal({
       setSelectedBank(transaction.bankName);
       setSelectedAccountId(transaction.accountId || transaction.account_id || undefined);
       setNote(transaction.note || '');
+      setConvertToInstallments(false);
+      setInstallmentsStr('5');
       setErrorMsg('');
     }
   }, [transaction]);
 
   if (!transaction) return null;
+
+  const parsedInstCount = Math.min(48, Math.max(2, parseInt(installmentsStr, 10) || 2));
+  const numericAmountPreview =
+    parseFloat(amountRaw.replace(/\./g, '').replace(',', '.')) ||
+    parseFloat(amountRaw.replace(',', '.')) ||
+    0;
+  const previewAmounts = splitInstallmentAmounts(numericAmountPreview, parsedInstCount);
 
   const handleQuickDate = (mode: 'TODAY' | 'YESTERDAY') => {
     const now = new Date();
@@ -103,7 +133,10 @@ export default function EditTransactionModal({
 
   const handleSave = async () => {
     setErrorMsg('');
-    const numericAmount = parseFloat(amountRaw.replace(',', '.')) || 0;
+    const cleanNum = amountRaw.includes(',')
+      ? amountRaw.replace(/\./g, '').replace(',', '.')
+      : amountRaw;
+    const numericAmount = parseFloat(cleanNum) || 0;
 
     if (numericAmount <= 0) {
       setErrorMsg('Informe um valor válido maior que zero.');
@@ -143,6 +176,25 @@ export default function EditTransactionModal({
         dateFormatted,
       };
 
+      if (!isExistingInstallment && convertToInstallments) {
+        if (parsedInstCount < 2 || parsedInstCount > 48) {
+          setErrorMsg('Informe um número de parcelas entre 2 e 48.');
+          setIsSaving(false);
+          return;
+        }
+        await convertTransactionToInstallments(
+          {
+            ...updated,
+            title: stripInstallmentSuffix(updated.title) || updated.title,
+            paymentMethod: updated.paymentMethod || 'CREDIT',
+          },
+          parsedInstCount,
+          newTimestamp,
+        );
+        onClose();
+        return;
+      }
+
       await updateTransaction(updated);
       onSaved?.(updated);
       onClose();
@@ -154,6 +206,42 @@ export default function EditTransactionModal({
   };
 
   const handleDelete = () => {
+    if (isExistingInstallment && transaction.installmentGroupId) {
+      const groupId = transaction.installmentGroupId;
+      const totalInst = transaction.installmentTotal || 2;
+      Alert.alert(
+        'Excluir Parcela',
+        `Esta transação faz parte de um parcelamento (${transaction.installmentNumber || 1}/${totalInst}). Deseja excluir apenas esta parcela ou todas as ${totalInst} parcelas?`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          {
+            text: 'Só esta parcela',
+            onPress: async () => {
+              try {
+                await deleteTransaction(transaction.id);
+                onClose();
+              } catch (err: any) {
+                Alert.alert('Erro', 'Não foi possível excluir: ' + err?.message);
+              }
+            },
+          },
+          {
+            text: `Todas (${totalInst}x)`,
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await deleteInstallmentGroup(groupId);
+                onClose();
+              } catch (err: any) {
+                Alert.alert('Erro', 'Não foi possível excluir o grupo: ' + err?.message);
+              }
+            },
+          },
+        ],
+      );
+      return;
+    }
+
     Alert.alert(
       'Excluir Transação',
       `Tem certeza que deseja excluir "${transaction.title}" no valor de ${transaction.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}? Esta ação realizará o Soft Delete e atualizará o Supabase.`,
@@ -171,7 +259,7 @@ export default function EditTransactionModal({
             }
           },
         },
-      ]
+      ],
     );
   };
 
@@ -372,6 +460,80 @@ export default function EditTransactionModal({
               onChangeText={setNote}
             />
 
+            {/* Parcelamento / Conversão */}
+            {isExistingInstallment ? (
+              <View style={styles.installmentInfoBox}>
+                <Text style={styles.installmentInfoTitle}>
+                  Parcela {transaction.installmentNumber}/{transaction.installmentTotal}
+                </Text>
+                <Text style={styles.installmentInfoSub}>
+                  {transaction.installmentTotalAmount
+                    ? `Valor total da compra: ${transaction.installmentTotalAmount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`
+                    : 'Integrante de compra parcelada mensal'}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.installmentInfoBox}>
+                <View style={styles.installmentHeaderRow}>
+                  <View style={styles.installmentHeaderText}>
+                    <Text style={styles.installmentInfoTitle}>Converter em Compra Parcelada?</Text>
+                    <Text style={styles.installmentInfoSub}>
+                      Divide o valor em parcelas mensais a partir desta data
+                    </Text>
+                  </View>
+                  <Switch
+                    value={convertToInstallments}
+                    onValueChange={setConvertToInstallments}
+                    trackColor={{ false: '#1c2830', true: Colors.primaryMuted }}
+                    thumbColor={convertToInstallments ? Colors.primary : '#4b5b65'}
+                  />
+                </View>
+
+                {convertToInstallments ? (
+                  <View style={styles.convertBody}>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      style={styles.horizontalChips}>
+                      {INSTALLMENT_PRESETS.map(qty => {
+                        const active = parsedInstCount === qty && installmentsStr === String(qty);
+                        return (
+                          <TouchableOpacity
+                            key={qty}
+                            style={[styles.instChip, active && styles.instChipActive]}
+                            onPress={() => setInstallmentsStr(String(qty))}>
+                            <Text style={[styles.instChipText, active && styles.instChipTextActive]}>
+                              {qty}x
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <View style={styles.convertQtyRow}>
+                      <Text style={styles.convertQtyLabel}>Parcelas (2-48):</Text>
+                      <TextInput
+                        style={styles.convertQtyInput}
+                        keyboardType="number-pad"
+                        maxLength={2}
+                        value={installmentsStr}
+                        onChangeText={val => setInstallmentsStr(val.replace(/[^0-9]/g, ''))}
+                      />
+                    </View>
+
+                    {numericAmountPreview > 0 ? (
+                      <Text style={styles.convertPreviewText}>
+                        {numericAmountPreview.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })} em{' '}
+                        {parsedInstCount}x de{' '}
+                        {previewAmounts[0].toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        /mês
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            )}
+
             {/* Botões de Ação: Salvar e Excluir */}
             <TouchableOpacity
               style={[styles.saveButton, isSaving && styles.saveButtonDisabled]}
@@ -568,4 +730,60 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(248, 113, 113, 0.3)',
   },
   deleteButtonText: { color: Colors.expense, fontSize: 13, fontWeight: '800', letterSpacing: 0.8 },
+  installmentInfoBox: {
+    marginTop: 14,
+    backgroundColor: Colors.surfaceCard,
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  installmentHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  installmentHeaderText: { flex: 1 },
+  installmentInfoTitle: { color: Colors.primary, fontSize: 13, fontWeight: '700' },
+  installmentInfoSub: { color: Colors.textMuted, fontSize: 11, marginTop: 2 },
+  convertBody: { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: Colors.border },
+  instChip: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 8,
+    marginRight: 8,
+  },
+  instChipActive: { backgroundColor: Colors.primaryMuted, borderColor: Colors.primary },
+  instChipText: { color: Colors.textSecondary, fontSize: 12, fontWeight: '700' },
+  instChipTextActive: { color: Colors.primary },
+  convertQtyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  convertQtyLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: '600' },
+  convertQtyInput: {
+    width: 70,
+    height: 36,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 8,
+    textAlign: 'center',
+    color: Colors.textPrimary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  convertPreviewText: {
+    marginTop: 8,
+    color: Colors.income,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
 });
