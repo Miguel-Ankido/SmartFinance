@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Modal,
   View,
@@ -16,6 +16,13 @@ import { CategoryId, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
 import { BANK_CONFIGS } from '../utils/bankColors';
 import { addMonthsClamped, splitInstallmentAmounts } from '../utils/installmentUtils';
+import {
+  applyDateInputMask,
+  formatDateInput,
+  formatFriendlyDatePreview,
+  parseStrictDateInput,
+  shiftDateStringByDays,
+} from '../utils/dateInputUtils';
 
 interface AddTransactionModalProps {
   visible: boolean;
@@ -34,43 +41,27 @@ const CATEGORY_OPTIONS: { id: CategoryId; label: string; color: string }[] = [
 
 const INSTALLMENT_PRESETS = [2, 3, 4, 5, 6, 10, 12];
 
-function formatDateInput(d: Date): string {
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  return `${day}/${month}/${d.getFullYear()}`;
-}
-
-function parseDateInput(dateStr: string): number {
-  const parts = dateStr.trim().split('/');
-  if (parts.length === 3) {
-    const day = parseInt(parts[0], 10);
-    const month = parseInt(parts[1], 10) - 1;
-    const year = parseInt(parts[2], 10);
-    if (!isNaN(day) && !isNaN(month) && !isNaN(year) && year >= 2000 && year <= 2100) {
-      const now = new Date();
-      const parsed = new Date(year, month, day, now.getHours(), now.getMinutes(), now.getSeconds());
-      if (!isNaN(parsed.getTime())) {
-        return parsed.getTime();
-      }
-    }
-  }
-  return Date.now();
-}
-
 export default function AddTransactionModal({ visible, onClose }: AddTransactionModalProps) {
   const { addManualTransaction, accounts } = useFinance();
 
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [title, setTitle] = useState('');
   const [amountRaw, setAmountRaw] = useState('');
+  const [dateStr, setDateStr] = useState(() => formatDateInput(new Date()));
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('food');
   const [selectedBank, setSelectedBank] = useState<string>('Nubank');
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentsStr, setInstallmentsStr] = useState('5');
-  const [firstDateStr, setFirstDateStr] = useState(() => formatDateInput(new Date()));
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (visible) {
+      setDateStr(formatDateInput(new Date()));
+      setErrorMsg('');
+    }
+  }, [visible]);
 
   const parsedAmountPreview =
     parseFloat(amountRaw.replace(/\./g, '').replace(',', '.')) ||
@@ -81,6 +72,25 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
     parsedAmountPreview,
     isInstallment ? parsedInstCount : 1,
   );
+  const parsedDateTs = parseStrictDateInput(dateStr);
+  const friendlyDatePreview = formatFriendlyDatePreview(dateStr);
+  const lastInstallmentDatePreview =
+    isInstallment && parsedDateTs !== null
+      ? formatDateInput(addMonthsClamped(new Date(parsedDateTs), parsedInstCount - 1))
+      : null;
+
+  const handleQuickDate = (mode: 'TODAY' | 'YESTERDAY' | 'NEXT_MONTH') => {
+    const now = new Date();
+    if (mode === 'YESTERDAY') {
+      now.setDate(now.getDate() - 1);
+      setDateStr(formatDateInput(now));
+    } else if (mode === 'NEXT_MONTH') {
+      setDateStr(formatDateInput(addMonthsClamped(now, 1)));
+    } else {
+      setDateStr(formatDateInput(now));
+    }
+    setErrorMsg('');
+  };
 
   const handleSave = () => {
     setErrorMsg('');
@@ -94,12 +104,16 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
       return;
     }
 
+    const selectedTimestamp = parseStrictDateInput(dateStr);
+    if (selectedTimestamp === null) {
+      setErrorMsg('Informe uma data válida no formato DD/MM/AAAA.');
+      return;
+    }
+
     if (isInstallment && (parsedInstCount < 2 || parsedInstCount > 48)) {
       setErrorMsg('Informe um número de parcelas entre 2 e 48.');
       return;
     }
-
-    const firstTs = parseDateInput(firstDateStr);
 
     addManualTransaction({
       title: title.trim(),
@@ -110,9 +124,9 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
       accountId: selectedAccountId,
       paymentMethod: isInstallment ? 'CREDIT' : undefined,
       note: note.trim() || undefined,
-      timestamp: firstTs,
+      timestamp: selectedTimestamp,
       installmentCount: isInstallment ? parsedInstCount : 1,
-      firstInstallmentTimestamp: isInstallment ? firstTs : undefined,
+      firstInstallmentTimestamp: isInstallment ? selectedTimestamp : undefined,
     });
 
     // Limpa os campos e fecha
@@ -122,7 +136,7 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
     setSelectedAccountId(undefined);
     setIsInstallment(false);
     setInstallmentsStr('5');
-    setFirstDateStr(formatDateInput(new Date()));
+    setDateStr(formatDateInput(new Date()));
     onClose();
   };
 
@@ -185,11 +199,65 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
             <Text style={styles.fieldLabel}>DESCRIÇÃO / ESTABELECIMENTO</Text>
             <TextInput
               style={styles.textInput}
-              placeholder={type === 'EXPENSE' ? 'Ex: Padaria, Supermercado...' : 'Ex: Salário, Pix...'}
+              placeholder={type === 'EXPENSE' ? 'Ex: Amazon, Uber, Supermercado...' : 'Ex: Salário, Pix...'}
               placeholderTextColor={Colors.textMuted}
               value={title}
               onChangeText={setTitle}
             />
+
+            {/* Data do Lançamento */}
+            <View style={styles.dateLabelRow}>
+              <Text style={styles.dateFieldLabel}>
+                {isInstallment ? 'DATA DA 1ª PARCELA' : 'DATA DO LANÇAMENTO'}
+              </Text>
+              <View style={styles.quickDateRow}>
+                <TouchableOpacity
+                  style={styles.quickDateBtn}
+                  onPress={() => handleQuickDate('TODAY')}>
+                  <Text style={styles.quickDateText}>Hoje</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.quickDateBtn}
+                  onPress={() => handleQuickDate('YESTERDAY')}>
+                  <Text style={styles.quickDateText}>Ontem</Text>
+                </TouchableOpacity>
+                {isInstallment ? (
+                  <TouchableOpacity
+                    style={styles.quickDateBtn}
+                    onPress={() => handleQuickDate('NEXT_MONTH')}>
+                    <Text style={styles.quickDateText}>Próx. mês</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+            <View style={styles.dateInputRow}>
+              <TouchableOpacity
+                style={styles.dateStepBtn}
+                accessibilityLabel="Dia anterior"
+                onPress={() => setDateStr(prev => shiftDateStringByDays(prev, -1))}>
+                <Text style={styles.dateStepText}>◀</Text>
+              </TouchableOpacity>
+              <TextInput
+                style={styles.dateTextInput}
+                placeholder="DD/MM/AAAA"
+                placeholderTextColor={Colors.textMuted}
+                keyboardType="number-pad"
+                maxLength={10}
+                value={dateStr}
+                onChangeText={val => setDateStr(applyDateInputMask(val))}
+              />
+              <TouchableOpacity
+                style={styles.dateStepBtn}
+                accessibilityLabel="Próximo dia"
+                onPress={() => setDateStr(prev => shiftDateStringByDays(prev, 1))}>
+                <Text style={styles.dateStepText}>▶</Text>
+              </TouchableOpacity>
+            </View>
+            {friendlyDatePreview ? (
+              <Text style={styles.datePreviewText}>📅 {friendlyDatePreview}</Text>
+            ) : dateStr.length > 0 ? (
+              <Text style={styles.dateInvalidText}>Use o formato válido DD/MM/AAAA</Text>
+            ) : null}
 
             {/* Seleção de Carteira / Conta (Épico 1) */}
             {accounts.length > 0 ? (
@@ -311,7 +379,7 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
                 <View style={styles.installmentHeaderText}>
                   <Text style={styles.installmentTitle}>Compra Parcelada?</Text>
                   <Text style={styles.installmentSubtitle}>
-                    Distribui nas competências mensais sem distorcer o mês atual
+                    Distribui nas competências mensais a partir da data escolhida
                   </Text>
                 </View>
                 <Switch
@@ -355,27 +423,14 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
                         onChangeText={val => setInstallmentsStr(val.replace(/[^0-9]/g, ''))}
                       />
                     </View>
-                    <View style={styles.instDateCol}>
-                      <View style={styles.instDateLabelRow}>
-                        <Text style={styles.subFieldLabel}>1ª PARCELA</Text>
-                        <View style={styles.quickDateRow}>
-                          <TouchableOpacity onPress={() => setFirstDateStr(formatDateInput(new Date()))}>
-                            <Text style={styles.quickDateLink}>Hoje</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            onPress={() => setFirstDateStr(formatDateInput(addMonthsClamped(new Date(), 1)))}>
-                            <Text style={styles.quickDateLink}>Próx. mês</Text>
-                          </TouchableOpacity>
-                        </View>
+                    <View style={styles.instScheduleCol}>
+                      <Text style={styles.subFieldLabel}>CRONOGRAMA</Text>
+                      <View style={styles.instScheduleBox}>
+                        <Text style={styles.instScheduleText} numberOfLines={2}>
+                          1ª em {dateStr || '--/--/----'}
+                          {lastInstallmentDatePreview ? `\n${parsedInstCount}ª em ${lastInstallmentDatePreview}` : ''}
+                        </Text>
                       </View>
-                      <TextInput
-                        style={styles.instInput}
-                        keyboardType="numbers-and-punctuation"
-                        placeholder="DD/MM/AAAA"
-                        placeholderTextColor={Colors.textMuted}
-                        value={firstDateStr}
-                        onChangeText={setFirstDateStr}
-                      />
                     </View>
                   </View>
 
@@ -481,6 +536,72 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   textArea: { height: 60, textAlignVertical: 'top', paddingTop: 8 },
+  dateLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 6,
+    gap: 8,
+  },
+  dateFieldLabel: {
+    color: Colors.textSecondary,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  quickDateRow: { flexDirection: 'row', gap: 6 },
+  quickDateBtn: {
+    backgroundColor: Colors.surfaceCard,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  quickDateText: { color: Colors.primary, fontSize: 10, fontWeight: '700' },
+  dateInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dateStepBtn: {
+    width: 42,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: Colors.surfaceCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  dateStepText: { color: Colors.primary, fontSize: 12, fontWeight: '800' },
+  dateTextInput: {
+    flex: 1,
+    backgroundColor: Colors.surfaceCard,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 46,
+    color: Colors.textPrimary,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    fontSize: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+    letterSpacing: 0.8,
+  },
+  datePreviewText: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    marginTop: 5,
+    fontWeight: '500',
+  },
+  dateInvalidText: {
+    color: Colors.expense,
+    fontSize: 11,
+    marginTop: 5,
+    fontWeight: '600',
+  },
   horizontalChips: { flexDirection: 'row', marginBottom: 4 },
   bankChip: {
     flexDirection: 'row',
@@ -594,10 +715,23 @@ const styles = StyleSheet.create({
   instChipTextActive: { color: Colors.primary },
   instInputsRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   instQtyCol: { width: 84 },
-  instDateCol: { flex: 1 },
-  instDateLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  quickDateRow: { flexDirection: 'row', gap: 8, marginBottom: 6 },
-  quickDateLink: { color: Colors.primary, fontSize: 10, fontWeight: '700' },
+  instScheduleCol: { flex: 1 },
+  instScheduleBox: {
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingVertical: 6,
+  },
+  instScheduleText: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 15,
+  },
   instInput: {
     backgroundColor: Colors.surface,
     borderWidth: 1,
@@ -608,6 +742,7 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     fontSize: 13,
     fontWeight: '700',
+    textAlign: 'center',
   },
   previewPill: {
     marginTop: 10,

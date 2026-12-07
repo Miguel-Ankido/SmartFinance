@@ -586,6 +586,53 @@ class AppDatabaseHelper(context: Context) :
         return cursor.use { if (it.moveToFirst()) it.getInt(0) else 0 }
     }
 
+    fun hasRecentNotificationDuplicate(
+        resolvedPackageName: String,
+        notificationKey: String?,
+        postTime: Long,
+        title: String,
+        text: String,
+        windowMs: Long = 60_000L,
+    ): Boolean {
+        val minPostTime = (postTime - windowMs).coerceAtLeast(0L)
+        val maxPostTime = postTime + windowMs
+
+        // 1. Mesmo notification_key já enfileirado com o mesmo postTime ou dentro da janela
+        if (!notificationKey.isNullOrBlank()) {
+            val keyCursor = readableDatabase.rawQuery(
+                """
+                SELECT 1 FROM $TABLE_PENDING_NOTIFICATIONS
+                WHERE notification_key = ? AND post_time BETWEEN ? AND ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(notificationKey, minPostTime.toString(), maxPostTime.toString()),
+            )
+            val foundPendingKey = keyCursor.use { it.moveToFirst() }
+            if (foundPendingKey) return true
+        }
+
+        // 2. Mesmo pacote + título + texto já registrado/aceito dentro da janela (protege contra rebind do serviço)
+        val logCursor = readableDatabase.rawQuery(
+            """
+            SELECT 1 FROM $TABLE_NOTIFICATION_LOGS
+            WHERE resolved_package_name = ?
+              AND title = ?
+              AND text = ?
+              AND post_time BETWEEN ? AND ?
+              AND status IN ('QUEUED_FOR_PARSE', 'QUEUED_BACKGROUND', 'PARSED_TRANSACTION')
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(
+                resolvedPackageName,
+                title.take(240),
+                text.take(600),
+                minPostTime.toString(),
+                maxPostTime.toString(),
+            ),
+        )
+        return logCursor.use { it.moveToFirst() }
+    }
+
     fun insertNotificationLog(
         packageName: String,
         resolvedPackageName: String?,

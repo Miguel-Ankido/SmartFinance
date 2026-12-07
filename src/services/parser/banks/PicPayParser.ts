@@ -1,5 +1,11 @@
 import type { BankParser, ParsedTransaction } from '../BankParserInterface';
-import { cleanMerchantName, parseBrazilianAmount } from '../parserUtils';
+import {
+  cleanMerchantName,
+  extractFirstMoneyAmount,
+  extractPurchaseMerchant,
+  normalizeText,
+  parseBrazilianAmount,
+} from '../parserUtils';
 
 export class PicPayParser implements BankParser {
   packageName = 'com.picpay';
@@ -45,20 +51,18 @@ export class PicPayParser implements BankParser {
     }
 
     // 3. Compra no cartão PicPay Card
-    const cardMatch = raw.match(
-      /compra(?:\s+aprovada)?(?:\s+no\s+cart[aã]o)?(?:\s+no\s+(d[eé]bito|cr[eé]dito))?\s+de\s+r\$\s*([\d.,]+)\s+(?:em|no|na)\s+(.+)/i,
-    );
-    if (cardMatch) {
-      const amount = parseBrazilianAmount(cardMatch[2]);
+    const normalized = normalizeText(raw);
+    if (/\bcompra\b/.test(normalized)) {
+      const amount = extractFirstMoneyAmount(raw);
       if (amount <= 0) {
         return null;
       }
-      const mode = (cardMatch[1] || '').toLowerCase();
       return {
         amount,
         type: 'EXPENSE',
-        paymentMethod: mode.startsWith('d') ? 'DEBIT' : 'CREDIT',
-        merchant: cleanMerchantName(cardMatch[3], 'PicPay Card'),
+        paymentMethod:
+          normalized.includes('debito') && !normalized.includes('credito') ? 'DEBIT' : 'CREDIT',
+        merchant: extractPurchaseMerchant(title, text, this.bankName, 'PicPay Card'),
         bankName: this.bankName,
       };
     }

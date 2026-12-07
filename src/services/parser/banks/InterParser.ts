@@ -1,5 +1,11 @@
 import type { BankParser, ParsedTransaction } from '../BankParserInterface';
-import { cleanMerchantName, parseBrazilianAmount } from '../parserUtils';
+import {
+  cleanMerchantName,
+  extractFirstMoneyAmount,
+  extractPurchaseMerchant,
+  normalizeText,
+  parseBrazilianAmount,
+} from '../parserUtils';
 
 export class InterParser implements BankParser {
   packageName = 'br.com.intermedium';
@@ -7,24 +13,22 @@ export class InterParser implements BankParser {
 
   parse(title: string, text: string): ParsedTransaction | null {
     const raw = `${title} ${text}`.trim();
+    const normalized = normalizeText(raw);
 
     // 1. Compra aprovada no cartão (débito ou crédito)
-    const purchaseMatch = raw.match(
-      /compra(?:\s+aprovada)?(?:\s+no\s+(d[eé]bito|cr[eé]dito))?.+?r\$\s*([\d.,]+)\s+(?:em|no|na)\s+(.+)/i,
-    );
-    if (purchaseMatch) {
-      const amount = parseBrazilianAmount(purchaseMatch[2]);
+    if (/\bcompra\b/.test(normalized)) {
+      const amount = extractFirstMoneyAmount(raw);
       if (amount <= 0) {
         return null;
       }
-      const mode = `${purchaseMatch[1] || ''} ${title}`.toLowerCase();
-      const paymentMethod = mode.includes('débito') || mode.includes('debito') ? 'DEBIT' : 'CREDIT';
+      const paymentMethod =
+        normalized.includes('debito') && !normalized.includes('credito') ? 'DEBIT' : 'CREDIT';
 
       return {
         amount,
         type: 'EXPENSE',
         paymentMethod,
-        merchant: cleanMerchantName(purchaseMatch[3], 'Compra Banco Inter'),
+        merchant: extractPurchaseMerchant(title, text, this.bankName, 'Compra Banco Inter'),
         bankName: this.bankName,
       };
     }

@@ -3,6 +3,7 @@ import type { PaymentMethod, TransactionType } from '../../../types/database';
 import {
   cleanMerchantName,
   extractFirstMoneyAmount,
+  extractPurchaseMerchant,
   normalizeText,
 } from '../parserUtils';
 
@@ -124,43 +125,16 @@ export class GenericBankParser implements BankParser {
       }
       const fromMatch = raw.match(/r\$\s*[\d.,]+\s+de\s+(.+)/i);
       if (fromMatch && fromMatch[1]) {
-        return cleanMerchantName(fromMatch[1], `Recebimento ${this.bankName}`);
+        return cleanMerchantName(fromMatch[1], `Recebimento ${this.bankName}`, this.bankName);
       }
       return `Recebimento ${this.bankName}`;
     }
 
-    const placeMatch = raw.match(
-      /r\$\s*[\d.,]+(?:\s+com\s+[^,.\n]+)?\s+(?:em|no|na|para)\s+(.+)/i,
-    );
-    if (placeMatch && placeMatch[1]) {
-      return cleanMerchantName(
-        placeMatch[1],
-        paymentMethod === 'PIX' ? `Pix ${this.bankName}` : `Compra ${this.bankName}`,
-      );
-    }
+    const fallback =
+      paymentMethod === 'PIX'
+        ? `Pix ${this.bankName}`
+        : `Compra ${this.bankName}`;
 
-    const prefixPlaceMatch = raw.match(
-      /(?:em|no|na|para)\s+([A-Za-z0-9À-ÿ\s*._&-]{2,45}?)\s+(?:no\s+valor\s+de|de)\s+r\$/i,
-    );
-    if (prefixPlaceMatch && prefixPlaceMatch[1]) {
-      return cleanMerchantName(prefixPlaceMatch[1], `Compra ${this.bankName}`);
-    }
-
-    // Fallback: se o título não for apenas o nome do banco ou palavra genérica, usa o título
-    if (
-      cleanTitle &&
-      cleanTitleLower !== normalizeText(this.bankName) &&
-      !cleanTitleLower.startsWith('compra') &&
-      !cleanTitleLower.startsWith('pix') &&
-      !cleanTitleLower.startsWith('pagamento') &&
-      !cleanTitleLower.startsWith('transferencia') &&
-      !cleanTitleLower.includes('r$')
-    ) {
-      return cleanMerchantName(cleanTitle, `Compra ${this.bankName}`);
-    }
-
-    return paymentMethod === 'PIX'
-      ? `Pix ${this.bankName}`
-      : `Transação ${this.bankName}`;
+    return extractPurchaseMerchant(title, text, this.bankName, fallback);
   }
 }

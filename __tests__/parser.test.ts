@@ -414,5 +414,186 @@ describe('parseNotification', () => {
       expect(unsupported.transaction).toBeNull();
       expect(unsupported.status).toBe('IGNORED_UNSUPPORTED_PACKAGE');
     });
+
+    it('extracts real merchant names (Amazon, Uber, TikTok, Google, Mp *) instead of "crédito" or "1x no crédito sem juros com NuPay"', () => {
+      // 1. "no crédito aprovada em <Estabelecimento>"
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra de R$ 236,70 no crédito aprovada em Físicas para o cartão com final 1234.',
+        ),
+      ).toMatchObject({
+        amount: 236.7,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Físicas',
+        bankName: 'Nubank',
+      });
+
+      // 2. "no crédito aprovada em Mp *47786604josed"
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra no crédito aprovada',
+          'Compra de R$ 50,00 no crédito aprovada em Mp *47786604josed.',
+        ),
+      ).toMatchObject({
+        amount: 50,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Mp *47786604josed',
+        bankName: 'Nubank',
+      });
+
+      // 3. NuPay: "em 1x no crédito sem juros com NuPay aprovada em Uber"
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra de R$ 53,95 em 1x no crédito sem juros com NuPay aprovada em Uber.',
+        ),
+      ).toMatchObject({
+        amount: 53.95,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Uber',
+        bankName: 'Nubank',
+        category: 'transport',
+      });
+
+      // 4. NuPay: "em 1x no crédito sem juros com NuPay na Uber foi aprovada"
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Sua compra de R$ 33,95 em 1x no crédito sem juros com NuPay na Uber foi aprovada.',
+        ),
+      ).toMatchObject({
+        amount: 33.95,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Uber',
+        bankName: 'Nubank',
+        category: 'transport',
+      });
+
+      // 5. Merchant BEFORE R$ ("Compra na Uber de R$ 53,95 em 1x no crédito sem juros com NuPay")
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra na Uber de R$ 53,95 em 1x no crédito sem juros com NuPay.',
+        ),
+      ).toMatchObject({
+        amount: 53.95,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Uber',
+        bankName: 'Nubank',
+        category: 'transport',
+      });
+
+      // 6. Merchant BEFORE "no valor de R$" ("Compra em Amazon no valor de R$ 17,90 no crédito aprovada")
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra no crédito aprovada',
+          'Compra em Amazon no valor de R$ 17,90 no crédito aprovada.',
+        ),
+      ).toMatchObject({
+        amount: 17.9,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Amazon',
+        bankName: 'Nubank',
+        category: 'shopping',
+      });
+
+      // 7. Merchant in title ("Amazon" + "Compra de R$ 17,90 no crédito aprovada.")
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Amazon',
+          'Compra de R$ 17,90 no crédito aprovada.',
+        ),
+      ).toMatchObject({
+        amount: 17.9,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Amazon',
+        bankName: 'Nubank',
+        category: 'shopping',
+      });
+
+      // 8. Merchant in title with preposition ("Compra aprovada em TikTok" + "Compra de R$ 155,35 no crédito")
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada em TikTok',
+          'Compra de R$ 155,35 no crédito.',
+        ),
+      ).toMatchObject({
+        amount: 155.35,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'TikTok',
+        bankName: 'Nubank',
+      });
+
+      // 9. Merchant after virtual card metadata ("no crédito no cartão virtual final 9876 em Google")
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra de R$ 23,99 no crédito no cartão virtual final 9876 em Google.',
+        ),
+      ).toMatchObject({
+        amount: 23.99,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Google',
+        bankName: 'Nubank',
+      });
+
+      // 10. Merchant-only body when title holds amount and mode
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra de R$ 53,95 aprovada',
+          'Uber - 1x no crédito sem juros com NuPay',
+        ),
+      ).toMatchObject({
+        amount: 53.95,
+        type: 'EXPENSE',
+        paymentMethod: 'CREDIT',
+        merchant: 'Uber',
+        bankName: 'Nubank',
+        category: 'transport',
+      });
+
+      // 11. Never outputs raw payment noise ("crédito" / "1x no crédito sem juros com NuPay") if notification has no merchant
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra de R$ 50,00 no crédito.',
+        ),
+      ).toMatchObject({
+        amount: 50,
+        merchant: 'Compra Nubank',
+      });
+
+      expect(
+        parseNotification(
+          'com.nu.production',
+          'Compra aprovada',
+          'Compra de R$ 53,95 em 1x no crédito sem juros com NuPay.',
+        ),
+      ).toMatchObject({
+        amount: 53.95,
+        merchant: 'Compra Nubank',
+      });
+    });
   });
 });

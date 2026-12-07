@@ -152,21 +152,24 @@ export default function TransactionsScreen() {
         <View style={styles.summaryCard}>
           <View style={styles.summaryItem}>
             <Text style={styles.summaryLabel}>ENTRADAS</Text>
-            <Text style={styles.summaryIncome}>
+            <Text style={styles.summaryIncome} numberOfLines={1} adjustsFontSizeToFit>
               + {periodIncome.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
             </Text>
           </View>
           <View style={styles.summaryDivider} />
           <View style={styles.summaryItem}>
             <Text style={styles.summaryLabel}>SAÍDAS</Text>
-            <Text style={styles.summaryExpense}>
+            <Text style={styles.summaryExpense} numberOfLines={1} adjustsFontSizeToFit>
               - {periodExpense.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
             </Text>
           </View>
           <View style={styles.summaryDivider} />
           <View style={styles.summaryItem}>
             <Text style={styles.summaryLabel}>BALANÇO</Text>
-            <Text style={[styles.summaryBalance, periodBalance >= 0 ? styles.balancePos : styles.balanceNeg]}>
+            <Text
+              style={[styles.summaryBalance, periodBalance >= 0 ? styles.balancePos : styles.balanceNeg]}
+              numberOfLines={1}
+              adjustsFontSizeToFit>
               {periodBalance >= 0 ? '+ ' : '- '}
               {Math.abs(periodBalance).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
             </Text>
@@ -241,7 +244,9 @@ export default function TransactionsScreen() {
                       </View>
                       <View style={styles.txInfo}>
                         <View style={styles.txTitleRow}>
-                          <Text style={styles.txTitle}>{tx.title}</Text>
+                          <Text style={styles.txTitle} numberOfLines={2} ellipsizeMode="tail">
+                            {tx.title}
+                          </Text>
                           {tx.installmentTotal && tx.installmentTotal > 1 ? (
                             <View style={styles.instBadge}>
                               <Text style={styles.instBadgeText}>
@@ -250,12 +255,14 @@ export default function TransactionsScreen() {
                             </View>
                           ) : null}
                         </View>
-                        <Text style={styles.txTime}>
+                        <Text style={styles.txTime} numberOfLines={1} ellipsizeMode="tail">
                           {tx.bankName} {accName ? `• ${accName}` : ''} • {tx.timeFormatted}
                         </Text>
                       </View>
                     </View>
-                    <Text style={[styles.txAmount, tx.type === 'INCOME' && styles.txAmountIncome]}>
+                    <Text
+                      style={[styles.txAmount, tx.type === 'INCOME' && styles.txAmountIncome]}
+                      numberOfLines={1}>
                       {tx.type === 'INCOME' ? '+ ' : '- '}
                       {tx.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
                     </Text>
@@ -374,15 +381,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
     backgroundColor: Colors.surfaceCard,
-    padding: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderRadius: 14,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  txLeft: { flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 },
-  txInfo: { flex: 1 },
+  txLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 },
+  txInfo: { flex: 1, minWidth: 0 },
   txTitleRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   instBadge: {
     backgroundColor: Colors.primaryMuted,
@@ -400,11 +409,18 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primaryMuted,
     justifyContent: 'center',
     alignItems: 'center',
+    flexShrink: 0,
   },
   categorySymbol: { color: Colors.primary, fontSize: 18 },
-  txTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: '600' },
+  txTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: '600', flexShrink: 1 },
   txTime: { color: Colors.textSecondary, fontSize: 11, marginTop: 3 },
-  txAmount: { color: Colors.textPrimary, fontSize: 15, fontWeight: '700' },
+  txAmount: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+    flexShrink: 0,
+    textAlign: 'right',
+  },
   txAmountIncome: { color: Colors.income },
   emptyState: {
     backgroundColor: Colors.surfaceCard,

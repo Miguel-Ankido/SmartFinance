@@ -332,10 +332,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [alertsHydrated, setAlertsHydrated] = useState<boolean>(false);
 
   const isCaptureNotificationEnabledRef = useRef<boolean>(true);
+  const transactionsRef = useRef<Transaction[]>([]);
   const isDrainingQueueRef = useRef<boolean>(false);
   const hasPendingDrainRef = useRef<boolean>(false);
   const lastRebindAttemptRef = useRef<number>(0);
   const pushedAlertIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    transactionsRef.current = transactions;
+  }, [transactions]);
 
   useEffect(() => {
     isCaptureNotificationEnabledRef.current = isCaptureNotificationEnabled;
@@ -712,9 +717,35 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (
       capturedTransaction: CapturedBankTransaction,
       logId?: number,
+      options?: { isSimulated?: boolean },
     ): Promise<boolean> => {
       if (!currentUserId) return false;
       const newTx = toFinanceTransaction(capturedTransaction);
+
+      // Proteção extra contra duplicidade de notificação bancária real (ex.: atualização/rebind em 60s)
+      if (!options?.isSimulated) {
+        const normalizedNewTitle = newTx.title.trim().toLowerCase();
+        const isDuplicate = transactionsRef.current.some(existing => {
+          const sameAmount = Math.abs(existing.amount - newTx.amount) < 0.005;
+          const sameBank = existing.bankName.trim().toLowerCase() === newTx.bankName.trim().toLowerCase();
+          const sameType = existing.type === newTx.type;
+          const timeDiff = Math.abs(existing.timestamp - newTx.timestamp);
+          const sameTitleOrExactTime =
+            existing.title.trim().toLowerCase() === normalizedNewTitle || timeDiff <= 5_000;
+          return sameAmount && sameBank && sameType && timeDiff <= 60_000 && sameTitleOrExactTime;
+        });
+
+        if (isDuplicate) {
+          if (logId && logId > 0) {
+            await updateNotificationLogStatus(
+              logId,
+              'IGNORED_DUPLICATE',
+              'Transação idêntica já registrada nos últimos 60s (evitada duplicidade).',
+            );
+          }
+          return false;
+        }
+      }
 
       try {
         if (NotificationModule?.saveManualTransaction) {
@@ -737,6 +768,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           );
         }
         return false;
+      }
+
+      if (!transactionsRef.current.some(item => item.id === newTx.id)) {
+        transactionsRef.current = [newTx, ...transactionsRef.current];
       }
 
       setTransactions(prev => {
@@ -795,6 +830,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let totalCreated = 0;
 
     try {
+      // Garante que transactionsRef já tenha o histórico local antes de checar duplicidades em cold start
+      if (transactionsRef.current.length === 0 && NotificationModule?.getStoredTransactions) {
+        try {
+          const existingStored: Transaction[] = await NotificationModule.getStoredTransactions(currentUserId);
+          if (Array.isArray(existingStored) && existingStored.length > 0) {
+            transactionsRef.current = existingStored;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
       do {
         hasPendingDrainRef.current = false;
         const pending = await getPendingNotifications();
@@ -824,7 +871,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             diag.transaction,
             item.postTime,
           );
-          const ok = await persistAndDispatchCapturedTransaction(captured, item.logId);
+          const isSimulated = Boolean(item.notificationKey?.startsWith('sim-'));
+          const ok = await persistAndDispatchCapturedTransaction(captured, item.logId, {
+            isSimulated,
+          });
           if (ok) {
             totalCreated += 1;
           }

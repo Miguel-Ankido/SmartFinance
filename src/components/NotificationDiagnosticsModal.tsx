@@ -39,8 +39,22 @@ interface SimulatorPreset {
 
 const SIMULATOR_PRESETS: SimulatorPreset[] = [
   {
+    id: 'nubank-amazon',
+    label: 'Nubank Amazon',
+    packageName: 'com.nu.production',
+    title: 'Compra no crédito aprovada',
+    text: 'Compra de R$ 17,90 no crédito aprovada em Amazon para o cartão com final 1234.',
+  },
+  {
+    id: 'nubank-nupay',
+    label: 'Nubank NuPay',
+    packageName: 'com.nu.production',
+    title: 'Compra aprovada',
+    text: 'Compra de R$ 53,95 em 1x no crédito sem juros com NuPay aprovada em Uber.',
+  },
+  {
     id: 'nubank-card',
-    label: 'Nubank Compra',
+    label: 'Nubank Mercado',
     packageName: 'com.nu.production',
     title: 'Compra no crédito aprovada',
     text: 'Compra de R$ 45,90 no Supermercado aprovada',

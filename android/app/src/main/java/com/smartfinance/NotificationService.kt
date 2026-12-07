@@ -16,8 +16,8 @@ class NotificationService : NotificationListenerService() {
         private const val TAG = "NotificationService"
         private const val PREFS_NAME = "syncpay_notification_prefs"
         private const val PREF_ACTIVE_PACKAGES = "active_packages"
-        private const val DEDUP_WINDOW_MS = 15_000L
-        private const val MAX_DEDUP_ENTRIES = 50
+        private const val DEDUP_WINDOW_MS = 60_000L
+        private const val MAX_DEDUP_ENTRIES = 80
 
         // Lista de pacotes padrão autorizados (inclui variantes reais de apps bancários e carteiras NFC)
         val DEFAULT_PACKAGES = setOf(
@@ -148,8 +148,20 @@ class NotificationService : NotificationListenerService() {
                 normalized.contains("recebeu")
         }
 
-        private fun isDuplicateRecent(packageName: String, title: String, text: String, nowMs: Long): Boolean {
-            val key = "$packageName|${title.trim()}|${text.trim()}"
+        private fun isDuplicateRecent(
+            packageName: String,
+            title: String,
+            text: String,
+            notificationKey: String?,
+            postTime: Long,
+            nowMs: Long,
+        ): Boolean {
+            val contentKey = "content:$packageName|${normalizeForMatch(title.trim())}|${normalizeForMatch(text.trim())}"
+            val notifKey = if (!notificationKey.isNullOrBlank()) {
+                "sbn:$notificationKey|$postTime"
+            } else {
+                null
+            }
             synchronized(dedupLock) {
                 val iterator = recentNotificationMap.entries.iterator()
                 while (iterator.hasNext()) {
@@ -158,11 +170,17 @@ class NotificationService : NotificationListenerService() {
                         iterator.remove()
                     }
                 }
-                val previousTime = recentNotificationMap[key]
-                if (previousTime != null && (nowMs - previousTime) <= DEDUP_WINDOW_MS) {
+                val prevContentTime = recentNotificationMap[contentKey]
+                val prevNotifTime = if (notifKey != null) recentNotificationMap[notifKey] else null
+                if ((prevContentTime != null && (nowMs - prevContentTime) <= DEDUP_WINDOW_MS) ||
+                    (prevNotifTime != null && (nowMs - prevNotifTime) <= DEDUP_WINDOW_MS)
+                ) {
                     return true
                 }
-                recentNotificationMap[key] = nowMs
+                recentNotificationMap[contentKey] = nowMs
+                if (notifKey != null) {
+                    recentNotificationMap[notifKey] = nowMs
+                }
                 while (recentNotificationMap.size > MAX_DEDUP_ENTRIES) {
                     val firstKey = recentNotificationMap.keys.firstOrNull() ?: break
                     recentNotificationMap.remove(firstKey)
@@ -188,8 +206,15 @@ class NotificationService : NotificationListenerService() {
             if (notification == null) return "" to ""
             val extras = notification.extras
 
-            val title = getExtraText(extras, Notification.EXTRA_TITLE)
-                .ifBlank { getExtraText(extras, Notification.EXTRA_TITLE_BIG) }
+            val baseTitle = getExtraText(extras, Notification.EXTRA_TITLE)
+            val bigTitle = getExtraText(extras, Notification.EXTRA_TITLE_BIG)
+            val title = when {
+                bigTitle.isNotEmpty() && baseTitle.isEmpty() -> bigTitle
+                bigTitle.isNotEmpty() && bigTitle.contains(baseTitle, ignoreCase = true) -> bigTitle
+                baseTitle.isNotEmpty() && bigTitle.isNotEmpty() &&
+                    !baseTitle.contains(bigTitle, ignoreCase = true) -> "$baseTitle - $bigTitle"
+                else -> baseTitle
+            }
 
             val bigText = getExtraText(extras, Notification.EXTRA_BIG_TEXT)
             val standardText = getExtraText(extras, Notification.EXTRA_TEXT)
@@ -205,12 +230,18 @@ class NotificationService : NotificationListenerService() {
                 ""
             }
 
+            val standardPrefix = standardText.removeSuffix("...").removeSuffix("…").trim()
+            val bigCoversStandard = bigText.isNotEmpty() && (
+                standardText.isEmpty() ||
+                    bigText.contains(standardText, ignoreCase = true) ||
+                    (standardPrefix.length >= 8 && bigText.contains(standardPrefix, ignoreCase = true))
+                )
+
             val body = when {
-                bigText.isNotEmpty() && standardText.isNotEmpty() &&
-                    !bigText.contains(standardText, ignoreCase = true) &&
-                    standardText.contains("r$", ignoreCase = true) &&
-                    !bigText.contains("r$", ignoreCase = true) -> "$standardText $bigText"
+                bigText.isNotEmpty() && !bigCoversStandard -> "$standardText | $bigText"
                 bigText.isNotEmpty() -> bigText
+                standardText.isNotEmpty() && linesText.isNotEmpty() &&
+                    !linesText.contains(standardText, ignoreCase = true) -> "$standardText | $linesText"
                 standardText.isNotEmpty() -> standardText
                 linesText.isNotEmpty() -> linesText
                 subText.isNotEmpty() -> subText
@@ -303,7 +334,19 @@ class NotificationService : NotificationListenerService() {
                 return -1L to null
             }
 
-            if (!isSimulated && isDuplicateRecent(resolvedPackage, rawTitle, rawText, nowMs)) {
+            if (!isSimulated &&
+                (
+                    isDuplicateRecent(resolvedPackage, rawTitle, rawText, notificationKey, postTime, nowMs) ||
+                        db.hasRecentNotificationDuplicate(
+                            resolvedPackageName = resolvedPackage,
+                            notificationKey = notificationKey,
+                            postTime = postTime,
+                            title = rawTitle,
+                            text = rawText,
+                            windowMs = DEDUP_WINDOW_MS,
+                        )
+                    )
+            ) {
                 val logId = db.insertNotificationLog(
                     packageName = originalPackageName,
                     resolvedPackageName = resolvedPackage,
@@ -311,7 +354,7 @@ class NotificationService : NotificationListenerService() {
                     text = rawText,
                     postTime = postTime,
                     status = "IGNORED_DUPLICATE",
-                    reason = "Notificação idêntica recebida dentro da janela de 15s.",
+                    reason = "Notificação duplicada ou reenviada dentro da janela de 60s.",
                 )
                 return logId to null
             }

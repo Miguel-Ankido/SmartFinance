@@ -165,20 +165,20 @@ export default function HomeScreen({ navigation }: any) {
 
       <View style={styles.balanceCard}>
         <Text style={styles.balanceLabel}>SALDO TOTAL CONSOLIDADO</Text>
-        <Text style={styles.balanceValue}>
+        <Text style={styles.balanceValue} numberOfLines={1} adjustsFontSizeToFit>
           {totalBalance.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
         </Text>
 
         <View style={styles.metricsRow}>
-          <View>
+          <View style={styles.metricCol}>
             <Text style={styles.metricLabel}>↑ RECEITAS</Text>
-            <Text style={styles.incomeValue}>
+            <Text style={styles.incomeValue} numberOfLines={1} adjustsFontSizeToFit>
               {totalIncome.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
             </Text>
           </View>
-          <View>
+          <View style={styles.metricCol}>
             <Text style={styles.metricLabel}>↓ DESPESAS</Text>
-            <Text style={styles.expenseValue}>
+            <Text style={styles.expenseValue} numberOfLines={1} adjustsFontSizeToFit>
               {totalExpenses.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
             </Text>
           </View>
@@ -257,36 +257,49 @@ export default function HomeScreen({ navigation }: any) {
         </TouchableOpacity>
       </View>
 
-      {recent.map(tx => (
-        <TouchableOpacity
-          key={tx.id}
-          style={styles.txRow}
-          activeOpacity={0.7}
-          onPress={() => setSelectedTx(tx)}>
-          <View style={styles.txLeft}>
-            <View style={styles.categorySquircle}>
-              <Text style={styles.categorySymbol}>•</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.txTitleRow}>
-                <Text style={styles.txTitle}>{tx.title}</Text>
-                {tx.installmentTotal && tx.installmentTotal > 1 ? (
-                  <View style={styles.txInstBadge}>
-                    <Text style={styles.txInstBadgeText}>
-                      {tx.installmentNumber || 1}/{tx.installmentTotal}
-                    </Text>
-                  </View>
-                ) : null}
+      {recent.map(tx => {
+        const txDate = new Date(tx.timestamp);
+        const shortDate = Number.isNaN(txDate.getTime())
+          ? ''
+          : txDate.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+        return (
+          <TouchableOpacity
+            key={tx.id}
+            style={styles.txRow}
+            activeOpacity={0.7}
+            onPress={() => setSelectedTx(tx)}>
+            <View style={styles.txLeft}>
+              <View style={styles.categorySquircle}>
+                <Text style={styles.categorySymbol}>•</Text>
               </View>
-              <Text style={styles.txTime}>{tx.bankName} • {tx.timeFormatted}</Text>
+              <View style={styles.txInfo}>
+                <View style={styles.txTitleRow}>
+                  <Text style={styles.txTitle} numberOfLines={2} ellipsizeMode="tail">
+                    {tx.title}
+                  </Text>
+                  {tx.installmentTotal && tx.installmentTotal > 1 ? (
+                    <View style={styles.txInstBadge}>
+                      <Text style={styles.txInstBadgeText}>
+                        {tx.installmentNumber || 1}/{tx.installmentTotal}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.txTime} numberOfLines={1} ellipsizeMode="tail">
+                  {tx.bankName}
+                  {shortDate ? ` • ${shortDate}` : ''} • {tx.timeFormatted}
+                </Text>
+              </View>
             </View>
-          </View>
-          <Text style={[styles.txAmount, tx.type === 'INCOME' && styles.txAmountIncome]}>
-            {tx.type === 'INCOME' ? '+ ' : '- '}
-            {tx.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-          </Text>
-        </TouchableOpacity>
-      ))}
+            <Text
+              style={[styles.txAmount, tx.type === 'INCOME' && styles.txAmountIncome]}
+              numberOfLines={1}>
+              {tx.type === 'INCOME' ? '+ ' : '- '}
+              {tx.amount.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
 
       <TransactionDetailModal transaction={selectedTx} onClose={() => setSelectedTx(null)} />
       <WeeklyOutflowDetailModal visible={isWeeklyModalOpen} onClose={() => setIsWeeklyModalOpen(false)} />
@@ -469,7 +482,8 @@ const styles = StyleSheet.create({
   },
   balanceLabel: { color: Colors.textSecondary, fontSize: 11, fontWeight: '600', letterSpacing: 0.8 },
   balanceValue: { color: Colors.textPrimary, fontSize: 28, fontWeight: '800', marginVertical: 8 },
-  metricsRow: { flexDirection: 'row', justifyContent: 'flex-start', gap: 36, marginTop: 6 },
+  metricsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 16, marginTop: 6 },
+  metricCol: { flex: 1, minWidth: 0 },
   metricLabel: { color: Colors.textSecondary, fontSize: 11, fontWeight: '600', marginBottom: 4 },
   incomeValue: { color: Colors.primary, fontSize: 15, fontWeight: '700' },
   expenseValue: { color: Colors.expense, fontSize: 15, fontWeight: '700' },
@@ -505,14 +519,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
     backgroundColor: Colors.surfaceCard,
-    padding: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderRadius: 14,
     marginBottom: 10,
     borderWidth: 1,
     borderColor: Colors.border,
   },
-  txLeft: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  txLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  txInfo: { flex: 1, minWidth: 0 },
   categorySquircle: {
     width: 38,
     height: 38,
@@ -520,10 +537,17 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primaryMuted,
     justifyContent: 'center',
     alignItems: 'center',
+    flexShrink: 0,
   },
   categorySymbol: { color: Colors.primary, fontSize: 18 },
-  txTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: '600' },
+  txTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: '600', flexShrink: 1 },
   txTime: { color: Colors.textSecondary, fontSize: 11, marginTop: 3 },
-  txAmount: { color: Colors.textPrimary, fontSize: 15, fontWeight: '700' },
+  txAmount: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+    flexShrink: 0,
+    textAlign: 'right',
+  },
   txAmountIncome: { color: Colors.income },
 });

@@ -1,5 +1,11 @@
 import type { BankParser, ParsedTransaction } from '../BankParserInterface';
-import { cleanMerchantName, parseBrazilianAmount } from '../parserUtils';
+import {
+  cleanMerchantName,
+  extractFirstMoneyAmount,
+  extractPurchaseMerchant,
+  normalizeText,
+  parseBrazilianAmount,
+} from '../parserUtils';
 
 export class NubankParser implements BankParser {
   packageName = 'com.nu.production';
@@ -7,25 +13,22 @@ export class NubankParser implements BankParser {
 
   parse(title: string, text: string): ParsedTransaction | null {
     const raw = `${title} ${text}`.trim();
+    const normalized = normalizeText(raw);
 
-    // 1. Compra no cartão com status no final ou no título (ex.: "Compra de R$ 45,90 no Supermercado aprovada"
-    // ou "Compra no crédito aprovada Compra de R$ 45,90 em SUPERMERCADO EXTRA.")
-    const cardMatch = raw.match(
-      /compra(?:\s+no\s+(d[eé]bito|cr[eé]dito))?(?:\s+aprovad[ao]|\s+processad[ao])?(?:\s+de)?\s+(?:no\s+valor\s+de\s+)?r\$\s*([\d.,]+)\s+(?:no|na|em)\s+(.+)/i,
+    // 1. Pix ou transferência recebida (com ou sem nome do remetente)
+    const pixReceivedMatch = raw.match(
+      /(?:voc(?:ê|e)\s+)?recebeu\s+(?:(?:uma\s+transfer(?:ência|encia)|um\s+pix)\s+)?(?:no\s+valor\s+)?de\s+r\$\s*([\d.,]+)(?:\s+de\s+(.+))?/i,
     );
-    if (cardMatch) {
-      const amount = parseBrazilianAmount(cardMatch[2]);
+    if (pixReceivedMatch) {
+      const amount = parseBrazilianAmount(pixReceivedMatch[1]);
       if (amount <= 0) {
         return null;
       }
-      const mode = `${cardMatch[1] || ''} ${title}`.toLowerCase();
-      const paymentMethod = mode.includes('débito') || mode.includes('debito') ? 'DEBIT' : 'CREDIT';
-
       return {
         amount,
-        type: 'EXPENSE',
-        paymentMethod,
-        merchant: cleanMerchantName(cardMatch[3], 'Compra Nubank'),
+        type: 'INCOME',
+        paymentMethod: 'PIX',
+        merchant: cleanMerchantName(pixReceivedMatch[2] || '', 'Pix Recebido', this.bankName),
         bankName: this.bankName,
       };
     }
@@ -43,7 +46,7 @@ export class NubankParser implements BankParser {
         amount,
         type: 'EXPENSE',
         paymentMethod: 'PIX',
-        merchant: cleanMerchantName(pixSentMatch[2], 'Transferência Nubank'),
+        merchant: cleanMerchantName(pixSentMatch[2], 'Transferência Nubank', this.bankName),
         bankName: this.bankName,
       };
     }
@@ -60,26 +63,33 @@ export class NubankParser implements BankParser {
       return {
         amount,
         type: 'EXPENSE',
-        paymentMethod: 'TRANSFER',
-        merchant: cleanMerchantName(billPayMatch[2] || '', 'Pagamento Nubank'),
+        paymentMethod: normalized.includes('pix') ? 'PIX' : 'TRANSFER',
+        merchant: cleanMerchantName(billPayMatch[2] || '', 'Pagamento Nubank', this.bankName),
         bankName: this.bankName,
       };
     }
 
-    // 4. Pix ou transferência recebida (com ou sem nome do remetente)
-    const pixReceivedMatch = raw.match(
-      /(?:voc(?:ê|e)\s+)?recebeu\s+(?:(?:uma\s+transfer(?:ência|encia)|um\s+pix)\s+)?(?:no\s+valor\s+)?de\s+r\$\s*([\d.,]+)(?:\s+de\s+(.+))?/i,
-    );
-    if (pixReceivedMatch) {
-      const amount = parseBrazilianAmount(pixReceivedMatch[1]);
+    // 4. Compra no cartão (crédito, débito ou NuPay) em qualquer variação real do Nubank
+    const isCardOrNuPayPurchase =
+      /\b(compra|comprou|gasto|nupay|nu\s+pay)\b/.test(normalized) ||
+      (/\b(aprovad[ao]|processad[ao]|realizad[ao])\b/.test(normalized) &&
+        /\b(credito|debito|cartao)\b/.test(normalized));
+
+    if (isCardOrNuPayPurchase) {
+      const amount = extractFirstMoneyAmount(raw);
       if (amount <= 0) {
         return null;
       }
+
+      const isDebit = normalized.includes('debito') && !normalized.includes('credito');
+      const paymentMethod = isDebit ? 'DEBIT' : 'CREDIT';
+      const merchant = extractPurchaseMerchant(title, text, this.bankName, 'Compra Nubank');
+
       return {
         amount,
-        type: 'INCOME',
-        paymentMethod: 'PIX',
-        merchant: cleanMerchantName(pixReceivedMatch[2] || '', 'Pix Recebido'),
+        type: 'EXPENSE',
+        paymentMethod,
+        merchant,
         bankName: this.bankName,
       };
     }

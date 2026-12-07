@@ -20,6 +20,13 @@ import {
   splitInstallmentAmounts,
   stripInstallmentSuffix,
 } from '../utils/installmentUtils';
+import {
+  applyDateInputMask,
+  formatDateInput,
+  formatFriendlyDatePreview,
+  parseStrictDateInput,
+  shiftDateStringByDays,
+} from '../utils/dateInputUtils';
 
 interface EditTransactionModalProps {
   transaction: Transaction | null;
@@ -39,28 +46,7 @@ const CATEGORY_OPTIONS: { id: CategoryId; label: string; color: string }[] = [
 ];
 
 function formatDateToInput(timestamp: number): string {
-  const d = new Date(timestamp);
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const year = d.getFullYear();
-  return `${day}/${month}/${year}`;
-}
-
-function parseInputDate(dateStr: string, originalTimestamp: number): number {
-  const parts = dateStr.trim().split('/');
-  if (parts.length === 3) {
-    const day = parseInt(parts[0], 10);
-    const month = parseInt(parts[1], 10) - 1;
-    const year = parseInt(parts[2], 10);
-    if (!isNaN(day) && !isNaN(month) && !isNaN(year) && year >= 2000 && year <= 2100) {
-      const orig = new Date(originalTimestamp);
-      const newDate = new Date(year, month, day, orig.getHours(), orig.getMinutes(), orig.getSeconds());
-      if (!isNaN(newDate.getTime())) {
-        return newDate.getTime();
-      }
-    }
-  }
-  return originalTimestamp;
+  return formatDateInput(new Date(timestamp));
 }
 
 const INSTALLMENT_PRESETS = [2, 3, 4, 5, 6, 10, 12];
@@ -148,9 +134,14 @@ export default function EditTransactionModal({
       return;
     }
 
+    const newTimestamp = parseStrictDateInput(dateStr, transaction.timestamp);
+    if (newTimestamp === null) {
+      setErrorMsg('Informe uma data válida no formato DD/MM/AAAA.');
+      return;
+    }
+
     try {
       setIsSaving(true);
-      const newTimestamp = parseInputDate(dateStr, transaction.timestamp);
       const d = new Date(newTimestamp);
       const hours = String(d.getHours()).padStart(2, '0');
       const mins = String(d.getMinutes()).padStart(2, '0');
@@ -330,7 +321,7 @@ export default function EditTransactionModal({
 
             {/* Data da Transação */}
             <View style={styles.dateLabelRow}>
-              <Text style={styles.fieldLabel}>DATA (DD/MM/AAAA)</Text>
+              <Text style={styles.dateFieldLabel}>DATA (DD/MM/AAAA)</Text>
               <View style={styles.quickDateRow}>
                 <TouchableOpacity style={styles.quickDateBtn} onPress={() => handleQuickDate('TODAY')}>
                   <Text style={styles.quickDateText}>Hoje</Text>
@@ -340,14 +331,34 @@ export default function EditTransactionModal({
                 </TouchableOpacity>
               </View>
             </View>
-            <TextInput
-              style={styles.textInput}
-              placeholder="Ex: 05/11/2026"
-              placeholderTextColor={Colors.textMuted}
-              keyboardType="numbers-and-punctuation"
-              value={dateStr}
-              onChangeText={setDateStr}
-            />
+            <View style={styles.dateInputRow}>
+              <TouchableOpacity
+                style={styles.dateStepBtn}
+                accessibilityLabel="Dia anterior"
+                onPress={() => setDateStr(prev => shiftDateStringByDays(prev, -1))}>
+                <Text style={styles.dateStepText}>◀</Text>
+              </TouchableOpacity>
+              <TextInput
+                style={styles.dateTextInput}
+                placeholder="DD/MM/AAAA"
+                placeholderTextColor={Colors.textMuted}
+                keyboardType="number-pad"
+                maxLength={10}
+                value={dateStr}
+                onChangeText={val => setDateStr(applyDateInputMask(val))}
+              />
+              <TouchableOpacity
+                style={styles.dateStepBtn}
+                accessibilityLabel="Próximo dia"
+                onPress={() => setDateStr(prev => shiftDateStringByDays(prev, 1))}>
+                <Text style={styles.dateStepText}>▶</Text>
+              </TouchableOpacity>
+            </View>
+            {formatFriendlyDatePreview(dateStr) ? (
+              <Text style={styles.datePreviewText}>📅 {formatFriendlyDatePreview(dateStr)}</Text>
+            ) : dateStr.length > 0 ? (
+              <Text style={styles.dateInvalidText}>Use o formato válido DD/MM/AAAA</Text>
+            ) : null}
 
             {/* Carteira / Conta (account_id) */}
             {accounts.length > 0 && (
@@ -641,17 +652,46 @@ const styles = StyleSheet.create({
   textArea: { height: 70, textAlignVertical: 'top', paddingTop: 10 },
 
   /* Data label and quick buttons */
-  dateLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, marginBottom: 8 },
+  dateLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, marginBottom: 6 },
+  dateFieldLabel: { color: Colors.textSecondary, fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
   quickDateRow: { flexDirection: 'row', gap: 6 },
   quickDateBtn: {
     backgroundColor: Colors.surfaceCard,
     paddingHorizontal: 10,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: Colors.border,
   },
   quickDateText: { color: Colors.primary, fontSize: 10, fontWeight: '700' },
+  dateInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dateStepBtn: {
+    width: 42,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: Colors.surfaceCard,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  dateStepText: { color: Colors.primary, fontSize: 12, fontWeight: '800' },
+  dateTextInput: {
+    flex: 1,
+    backgroundColor: Colors.surfaceCard,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 46,
+    color: Colors.textPrimary,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    fontSize: 14,
+    fontWeight: '700',
+    textAlign: 'center',
+    letterSpacing: 0.8,
+  },
+  datePreviewText: { color: Colors.textSecondary, fontSize: 11, marginTop: 5, fontWeight: '500' },
+  dateInvalidText: { color: Colors.expense, fontSize: 11, marginTop: 5, fontWeight: '600' },
 
   /* Carteira chips */
   horizontalChips: { flexDirection: 'row', marginBottom: 6 },
