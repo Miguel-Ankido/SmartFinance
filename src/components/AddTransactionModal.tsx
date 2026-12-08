@@ -14,7 +14,9 @@ import {
 import { Colors } from '../theme/colors';
 import { CategoryId, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { BANK_CONFIGS } from '../utils/bankColors';
+import { UpgradePlanModal } from './UpgradePlanModal';
 import { addMonthsClamped, splitInstallmentAmounts } from '../utils/installmentUtils';
 import {
   applyDateInputMask,
@@ -43,6 +45,8 @@ const INSTALLMENT_PRESETS = [2, 3, 4, 5, 6, 10, 12];
 
 export default function AddTransactionModal({ visible, onClose }: AddTransactionModalProps) {
   const { addManualTransaction, accounts } = useFinance();
+  const { canUse } = useSubscription();
+  const canUseBusinessMode = canUse('business_mode');
 
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [title, setTitle] = useState('');
@@ -52,6 +56,8 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
   const [selectedBank, setSelectedBank] = useState<string>('Nubank');
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
+  const [isBusiness, setIsBusiness] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [isInstallment, setIsInstallment] = useState(false);
   const [installmentsStr, setInstallmentsStr] = useState('5');
   const [errorMsg, setErrorMsg] = useState('');
@@ -62,6 +68,14 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
       setErrorMsg('');
     }
   }, [visible]);
+
+  const handleToggleBusiness = (nextValue: boolean) => {
+    if (!canUseBusinessMode) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
+    setIsBusiness(nextValue);
+  };
 
   const parsedAmountPreview =
     parseFloat(amountRaw.replace(/\./g, '').replace(',', '.')) ||
@@ -124,6 +138,7 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
       accountId: selectedAccountId,
       paymentMethod: isInstallment ? 'CREDIT' : undefined,
       note: note.trim() || undefined,
+      isBusiness: canUseBusinessMode ? isBusiness : false,
       timestamp: selectedTimestamp,
       installmentCount: isInstallment ? parsedInstCount : 1,
       firstInstallmentTimestamp: isInstallment ? selectedTimestamp : undefined,
@@ -134,6 +149,7 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
     setAmountRaw('');
     setNote('');
     setSelectedAccountId(undefined);
+    setIsBusiness(false);
     setIsInstallment(false);
     setInstallmentsStr('5');
     setDateStr(formatDateInput(new Date()));
@@ -141,7 +157,12 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <>
+    <Modal
+      visible={visible && !isUpgradeModalOpen}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.modalOverlay}>
@@ -373,6 +394,39 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
               onChangeText={setNote}
             />
 
+            {/* Modo PJ / MEI (SyncPay Ultra) */}
+            <TouchableOpacity
+              style={[
+                styles.businessCard,
+                canUseBusinessMode && isBusiness && styles.businessCardActive,
+              ]}
+              activeOpacity={0.8}
+              onPress={() => handleToggleBusiness(!isBusiness)}>
+              <View style={styles.installmentHeaderRow}>
+                <View style={styles.installmentHeaderText}>
+                  <View style={styles.businessTitleRow}>
+                    <Text style={styles.installmentTitle}>🏢 Lançamento PJ / MEI</Text>
+                    {!canUseBusinessMode ? (
+                      <View style={styles.ultraTag}>
+                        <Text style={styles.ultraTagText}>🔒 ULTRA</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.installmentSubtitle}>
+                    {canUseBusinessMode
+                      ? 'Separa lançamentos empresariais (PF × PJ) e soma no teto MEI'
+                      : 'Recurso do plano SyncPay Ultra — toque para conhecer'}
+                  </Text>
+                </View>
+                <Switch
+                  value={canUseBusinessMode && isBusiness}
+                  onValueChange={handleToggleBusiness}
+                  trackColor={{ false: '#1c2830', true: Colors.neonSoft }}
+                  thumbColor={canUseBusinessMode && isBusiness ? Colors.neon : '#4b5b65'}
+                />
+              </View>
+            </TouchableOpacity>
+
             {/* Parcelamento */}
             <View style={styles.installmentCard}>
               <View style={styles.installmentHeaderRow}>
@@ -458,6 +512,14 @@ export default function AddTransactionModal({ visible, onClose }: AddTransaction
         </View>
       </KeyboardAvoidingView>
     </Modal>
+
+    <UpgradePlanModal
+      visible={isUpgradeModalOpen}
+      reason="business_mode"
+      highlightedPlan="ultra"
+      onClose={() => setIsUpgradeModalOpen(false)}
+    />
+    </>
   );
 }
 
@@ -673,6 +735,38 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   saveButtonText: { color: '#ffffff', fontSize: 13, fontWeight: '800', letterSpacing: 0.8 },
+  businessCard: {
+    marginTop: 14,
+    backgroundColor: Colors.brandDeepPurpleCard,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: Colors.brandDeepPurpleBorder,
+  },
+  businessCardActive: {
+    backgroundColor: Colors.brandDeepPurple,
+    borderColor: Colors.neonBorder,
+  },
+  businessTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  ultraTag: {
+    backgroundColor: Colors.neonSoft,
+    borderWidth: 1,
+    borderColor: Colors.neonBorder,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  ultraTagText: {
+    color: Colors.neon,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
   installmentCard: {
     marginTop: 14,
     backgroundColor: Colors.surfaceCard,

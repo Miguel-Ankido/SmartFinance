@@ -14,6 +14,8 @@ import {
 import { Colors } from '../theme/colors';
 import { Transaction, TransactionType } from '../types/finance';
 import { generateTransactionsCsv } from '../utils/csvExporter';
+import { useSubscription } from '../context/SubscriptionContext';
+import { UpgradePlanModal } from './UpgradePlanModal';
 
 const { NotificationModule } = NativeModules;
 
@@ -32,31 +34,49 @@ export default function ExportReportModal({
   userName,
   onClose,
 }: ExportReportModalProps) {
+  const { historyDaysLimit } = useSubscription();
   const [period, setPeriod] = useState<PeriodFilter>('CURRENT_MONTH');
   const [typeFilter, setTypeFilter] = useState<'ALL' | TransactionType>('ALL');
   const [isExporting, setIsExporting] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
-  // Filtragem dos registros
+  const effectivePeriod: PeriodFilter =
+    period === 'ALL' && historyDaysLimit !== null ? 'LAST_3_MONTHS' : period;
+
+  // Filtragem dos registros (respeita janela de 90 dias no plano Free)
   const filteredList = useMemo(() => {
     const now = new Date();
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth();
     const threeMonthsAgo = new Date(currentYear, currentMonth - 2, 1).getTime();
+    const freeCutoffMs =
+      historyDaysLimit !== null
+        ? (() => {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            d.setDate(d.getDate() - historyDaysLimit);
+            return d.getTime();
+          })()
+        : null;
 
     return transactions.filter(t => {
+      if (freeCutoffMs !== null && t.timestamp < freeCutoffMs) {
+        return false;
+      }
+
       const tDate = new Date(t.timestamp);
 
       let matchesPeriod = true;
-      if (period === 'CURRENT_MONTH') {
+      if (effectivePeriod === 'CURRENT_MONTH') {
         matchesPeriod = tDate.getFullYear() === currentYear && tDate.getMonth() === currentMonth;
-      } else if (period === 'LAST_3_MONTHS') {
+      } else if (effectivePeriod === 'LAST_3_MONTHS') {
         matchesPeriod = t.timestamp >= threeMonthsAgo;
       }
 
       const matchesType = typeFilter === 'ALL' || t.type === typeFilter;
       return matchesPeriod && matchesType;
     });
-  }, [transactions, period, typeFilter]);
+  }, [transactions, effectivePeriod, typeFilter, historyDaysLimit]);
 
   const totalIn = filteredList
     .filter(t => t.type === 'INCOME')
@@ -70,13 +90,13 @@ export default function ExportReportModal({
 
   const fileName = useMemo(() => {
     const now = new Date();
-    const tag = period === 'CURRENT_MONTH'
+    const tag = effectivePeriod === 'CURRENT_MONTH'
       ? `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`
-      : period === 'LAST_3_MONTHS'
+      : effectivePeriod === 'LAST_3_MONTHS'
       ? 'ultimos_3_meses'
       : 'completo';
     return `SmartFinance_Extrato_${tag}.csv`;
-  }, [period]);
+  }, [effectivePeriod]);
 
   const handleShare = async () => {
     if (filteredList.length === 0) {
@@ -123,7 +143,12 @@ export default function ExportReportModal({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <>
+    <Modal
+      visible={visible && !isUpgradeModalOpen}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}>
       <View style={styles.overlay}>
         <View style={styles.modalCard}>
           <View style={styles.headerRow}>
@@ -145,26 +170,41 @@ export default function ExportReportModal({
             <Text style={styles.sectionHeading}>PERÍODO DE COMPETÊNCIA</Text>
             <View style={styles.pillsGroup}>
               <TouchableOpacity
-                style={[styles.filterChip, period === 'CURRENT_MONTH' && styles.filterChipActive]}
+                style={[styles.filterChip, effectivePeriod === 'CURRENT_MONTH' && styles.filterChipActive]}
                 onPress={() => setPeriod('CURRENT_MONTH')}>
-                <Text style={[styles.filterChipText, period === 'CURRENT_MONTH' && styles.filterChipTextActive]}>
+                <Text style={[styles.filterChipText, effectivePeriod === 'CURRENT_MONTH' && styles.filterChipTextActive]}>
                   Mês Atual
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.filterChip, period === 'LAST_3_MONTHS' && styles.filterChipActive]}
+                style={[styles.filterChip, effectivePeriod === 'LAST_3_MONTHS' && styles.filterChipActive]}
                 onPress={() => setPeriod('LAST_3_MONTHS')}>
-                <Text style={[styles.filterChipText, period === 'LAST_3_MONTHS' && styles.filterChipTextActive]}>
+                <Text style={[styles.filterChipText, effectivePeriod === 'LAST_3_MONTHS' && styles.filterChipTextActive]}>
                   Últimos 3 Meses
                 </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.filterChip, period === 'ALL' && styles.filterChipActive]}
-                onPress={() => setPeriod('ALL')}>
-                <Text style={[styles.filterChipText, period === 'ALL' && styles.filterChipTextActive]}>
-                  Todo o Histórico
+                style={[
+                  styles.filterChip,
+                  effectivePeriod === 'ALL' && styles.filterChipActive,
+                  historyDaysLimit !== null && styles.filterChipLocked,
+                ]}
+                onPress={() => {
+                  if (historyDaysLimit !== null) {
+                    setIsUpgradeModalOpen(true);
+                    return;
+                  }
+                  setPeriod('ALL');
+                }}>
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    effectivePeriod === 'ALL' && styles.filterChipTextActive,
+                    historyDaysLimit !== null && styles.filterChipLockedText,
+                  ]}>
+                  {historyDaysLimit !== null ? '🔒 Todo o Histórico (PRO)' : 'Todo o Histórico'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -256,6 +296,14 @@ export default function ExportReportModal({
         </View>
       </View>
     </Modal>
+
+    <UpgradePlanModal
+      visible={isUpgradeModalOpen}
+      reason="history_limit"
+      highlightedPlan="pro"
+      onClose={() => setIsUpgradeModalOpen(false)}
+    />
+    </>
   );
 }
 
@@ -322,6 +370,14 @@ const styles = StyleSheet.create({
   },
   filterChipText: { color: Colors.textSecondary, fontSize: 11, fontWeight: '600' },
   filterChipTextActive: { color: '#000000', fontWeight: '800' },
+  filterChipLocked: {
+    backgroundColor: Colors.brandDeepPurple,
+    borderColor: Colors.neonBorder,
+  },
+  filterChipLockedText: {
+    color: Colors.neon,
+    fontWeight: '800',
+  },
   previewBox: {
     backgroundColor: Colors.surfaceCard,
     padding: 16,

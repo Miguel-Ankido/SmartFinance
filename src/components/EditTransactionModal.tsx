@@ -15,7 +15,9 @@ import {
 import { Colors } from '../theme/colors';
 import { Transaction, CategoryId, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { BANK_CONFIGS } from '../utils/bankColors';
+import { UpgradePlanModal } from './UpgradePlanModal';
 import {
   splitInstallmentAmounts,
   stripInstallmentSuffix,
@@ -64,6 +66,8 @@ export default function EditTransactionModal({
     deleteInstallmentGroup,
     accounts,
   } = useFinance();
+  const { canUse } = useSubscription();
+  const canUseBusinessMode = canUse('business_mode');
 
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [title, setTitle] = useState('');
@@ -73,6 +77,8 @@ export default function EditTransactionModal({
   const [selectedBank, setSelectedBank] = useState<string>('Nubank');
   const [selectedAccountId, setSelectedAccountId] = useState<string | undefined>(undefined);
   const [note, setNote] = useState('');
+  const [isBusiness, setIsBusiness] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [convertToInstallments, setConvertToInstallments] = useState(false);
   const [installmentsStr, setInstallmentsStr] = useState('5');
   const [errorMsg, setErrorMsg] = useState('');
@@ -94,11 +100,20 @@ export default function EditTransactionModal({
       setSelectedBank(transaction.bankName);
       setSelectedAccountId(transaction.accountId || transaction.account_id || undefined);
       setNote(transaction.note || '');
+      setIsBusiness(Boolean(transaction.isBusiness));
       setConvertToInstallments(false);
       setInstallmentsStr('5');
       setErrorMsg('');
     }
   }, [transaction]);
+
+  const handleToggleBusiness = (nextValue: boolean) => {
+    if (nextValue && !canUseBusinessMode) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
+    setIsBusiness(nextValue);
+  };
 
   if (!transaction) return null;
 
@@ -162,6 +177,7 @@ export default function EditTransactionModal({
         accountId: selectedAccountId,
         account_id: selectedAccountId,
         note: note.trim() || undefined,
+        isBusiness,
         timestamp: newTimestamp,
         timeFormatted,
         dateFormatted,
@@ -255,7 +271,12 @@ export default function EditTransactionModal({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <>
+    <Modal
+      visible={visible && !isUpgradeModalOpen}
+      animationType="slide"
+      transparent
+      onRequestClose={onClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.modalOverlay}>
@@ -471,6 +492,36 @@ export default function EditTransactionModal({
               onChangeText={setNote}
             />
 
+            {/* Modo PJ / MEI (SyncPay Ultra) */}
+            <TouchableOpacity
+              style={[styles.businessCard, isBusiness && styles.businessCardActive]}
+              activeOpacity={0.8}
+              onPress={() => handleToggleBusiness(!isBusiness)}>
+              <View style={styles.installmentHeaderRow}>
+                <View style={styles.installmentHeaderText}>
+                  <View style={styles.businessTitleRow}>
+                    <Text style={styles.businessTitle}>🏢 Lançamento PJ / MEI</Text>
+                    {!canUseBusinessMode ? (
+                      <View style={styles.ultraTag}>
+                        <Text style={styles.ultraTagText}>🔒 ULTRA</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.installmentInfoSub}>
+                    {canUseBusinessMode
+                      ? 'Marca este lançamento como empresarial (PF × PJ)'
+                      : 'Recurso do plano SyncPay Ultra — toque para desbloquear'}
+                  </Text>
+                </View>
+                <Switch
+                  value={isBusiness}
+                  onValueChange={handleToggleBusiness}
+                  trackColor={{ false: '#1c2830', true: Colors.neonSoft }}
+                  thumbColor={isBusiness ? Colors.neon : '#4b5b65'}
+                />
+              </View>
+            </TouchableOpacity>
+
             {/* Parcelamento / Conversão */}
             {isExistingInstallment ? (
               <View style={styles.installmentInfoBox}>
@@ -566,6 +617,14 @@ export default function EditTransactionModal({
         </View>
       </KeyboardAvoidingView>
     </Modal>
+
+    <UpgradePlanModal
+      visible={isUpgradeModalOpen}
+      reason="business_mode"
+      highlightedPlan="ultra"
+      onClose={() => setIsUpgradeModalOpen(false)}
+    />
+    </>
   );
 }
 
@@ -770,6 +829,39 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(248, 113, 113, 0.3)',
   },
   deleteButtonText: { color: Colors.expense, fontSize: 13, fontWeight: '800', letterSpacing: 0.8 },
+  businessCard: {
+    marginTop: 14,
+    backgroundColor: Colors.brandDeepPurpleCard,
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: Colors.brandDeepPurpleBorder,
+  },
+  businessCardActive: {
+    backgroundColor: Colors.brandDeepPurple,
+    borderColor: Colors.neonBorder,
+  },
+  businessTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  businessTitle: { color: Colors.textPrimary, fontSize: 13, fontWeight: '700' },
+  ultraTag: {
+    backgroundColor: Colors.neonSoft,
+    borderWidth: 1,
+    borderColor: Colors.neonBorder,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  ultraTagText: {
+    color: Colors.neon,
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
   installmentInfoBox: {
     marginTop: 14,
     backgroundColor: Colors.surfaceCard,

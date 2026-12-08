@@ -264,6 +264,7 @@ class AppDatabaseHelper(context: Context) :
         installmentNumber: Int? = null,
         installmentTotal: Int? = null,
         installmentTotalAmount: Double? = null,
+        isBusiness: Boolean = false,
     ): Boolean {
         val targetUserId = userId ?: getActiveUserId() ?: "guest"
         val now = currentIsoTimestamp()
@@ -283,7 +284,7 @@ class AppDatabaseHelper(context: Context) :
             put("merchant", title)
             put("description", formatDescription(bankName, note))
             put("date", formatIsoDate(Date(timestamp.coerceAtLeast(0))))
-            put("is_business", 0)
+            put("is_business", if (isBusiness) 1 else 0)
             if (!installmentGroupId.isNullOrBlank()) put("installment_group_id", installmentGroupId) else putNull("installment_group_id")
             if (installmentNumber != null && installmentNumber > 0) put("installment_number", installmentNumber) else putNull("installment_number")
             if (installmentTotal != null && installmentTotal > 0) put("installment_total", installmentTotal) else putNull("installment_total")
@@ -426,7 +427,7 @@ class AppDatabaseHelper(context: Context) :
         val cursor = readableDatabase.rawQuery(
             """
             SELECT id, user_id, account_id, category_id, amount, type, payment_method, merchant, description, date,
-                   installment_group_id, installment_number, installment_total, installment_total_amount
+                   is_business, installment_group_id, installment_number, installment_total, installment_total_amount
             FROM $TABLE_TRANSACTIONS
             WHERE $whereClause
             ORDER BY date DESC
@@ -445,6 +446,7 @@ class AppDatabaseHelper(context: Context) :
             val merchantIndex = it.getColumnIndexOrThrow("merchant")
             val descriptionIndex = it.getColumnIndexOrThrow("description")
             val dateIndex = it.getColumnIndexOrThrow("date")
+            val isBusinessIdx = it.getColumnIndexOrThrow("is_business")
             val instGroupIdx = it.getColumnIndexOrThrow("installment_group_id")
             val instNumIdx = it.getColumnIndexOrThrow("installment_number")
             val instTotalIdx = it.getColumnIndexOrThrow("installment_total")
@@ -457,6 +459,7 @@ class AppDatabaseHelper(context: Context) :
                 val occurredAt = Date(timestamp)
                 val accountId = if (it.isNull(accountIdIndex)) null else it.getString(accountIdIndex)
                 val paymentMethod = it.getString(paymentMethodIndex) ?: "PIX"
+                val isBusiness = !it.isNull(isBusinessIdx) && it.getInt(isBusinessIdx) == 1
                 val instGroupId = if (it.isNull(instGroupIdx)) null else it.getString(instGroupIdx)
                 val instNum = if (it.isNull(instNumIdx)) null else it.getInt(instNumIdx)
                 val instTotal = if (it.isNull(instTotalIdx)) null else it.getInt(instTotalIdx)
@@ -477,6 +480,7 @@ class AppDatabaseHelper(context: Context) :
                         putString("category", it.getString(categoryIndex) ?: "others")
                         putString("bankName", extractBankName(description))
                         putString("note", extractUserNote(description))
+                        putBoolean("isBusiness", isBusiness)
                         if (!instGroupId.isNullOrBlank()) putString("installmentGroupId", instGroupId)
                         if (instNum != null && instNum > 0) putInt("installmentNumber", instNum)
                         if (instTotal != null && instTotal > 0) putInt("installmentTotal", instTotal)

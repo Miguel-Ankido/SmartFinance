@@ -13,8 +13,11 @@ import {
 } from 'react-native';
 import { Colors } from '../theme/colors';
 import { useFinance } from '../context/FinanceContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { Account, AccountType } from '../types/finance';
 import { BANK_CONFIGS, getBankColor } from '../utils/bankColors';
+import { PlanBadge } from './PlanBadge';
+import { UpgradePlanModal } from './UpgradePlanModal';
 
 interface ManageAccountsModalProps {
   visible: boolean;
@@ -40,9 +43,13 @@ const COLOR_PALETTE = [
 
 export default function ManageAccountsModal({ visible, onClose }: ManageAccountsModalProps) {
   const { accounts, addAccount, updateAccount, deleteAccount } = useFinance();
+  const { effectivePlan, walletLimit } = useSubscription();
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+
+  const isAtWalletLimit = walletLimit !== null && accounts.length >= walletLimit;
 
   // Campos do formulário
   const [name, setName] = useState('');
@@ -53,6 +60,10 @@ export default function ManageAccountsModal({ visible, onClose }: ManageAccounts
   const [errorMessage, setErrorMessage] = useState('');
 
   const handleOpenCreate = () => {
+    if (isAtWalletLimit) {
+      setIsUpgradeModalOpen(true);
+      return;
+    }
     setEditingAccount(null);
     setName('');
     setSelectedBank(undefined);
@@ -91,6 +102,12 @@ export default function ManageAccountsModal({ visible, onClose }: ManageAccounts
     }
 
     const parsedBalance = parseFloat(balanceRaw.replace(',', '.')) || 0;
+
+    if (!editingAccount && isAtWalletLimit) {
+      handleCloseForm();
+      setIsUpgradeModalOpen(true);
+      return;
+    }
 
     try {
       if (editingAccount) {
@@ -152,34 +169,69 @@ export default function ManageAccountsModal({ visible, onClose }: ManageAccounts
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.modalOverlay}>
-        <View style={styles.modalContainer}>
-          {/* Header */}
-          <View style={styles.topBar}>
-            <Text style={styles.headerLabel}>CARTEIRAS & CONTAS</Text>
-            <TouchableOpacity onPress={onClose} style={styles.closeCircle}>
-              <Text style={styles.closeText}>✕</Text>
-            </TouchableOpacity>
-          </View>
+    <>
+      <Modal
+        visible={visible && !isUpgradeModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={onClose}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}>
+          <View style={styles.modalContainer}>
+            {/* Header */}
+            <View style={styles.topBar}>
+              <View style={styles.headerLabelRow}>
+                <Text style={styles.headerLabel}>CARTEIRAS &amp; CONTAS</Text>
+                <PlanBadge
+                  plan={effectivePlan}
+                  size="sm"
+                  onPress={() => setIsUpgradeModalOpen(true)}
+                />
+              </View>
+              <TouchableOpacity onPress={onClose} style={styles.closeCircle}>
+                <Text style={styles.closeText}>✕</Text>
+              </TouchableOpacity>
+            </View>
 
-          <Text style={styles.mainTitle}>Gestão de Carteiras</Text>
-          <Text style={styles.mainSubtitle}>
-            Cadastre suas contas bancárias, cartões e carteiras para organizar seus lançamentos.
-          </Text>
+            <Text style={styles.mainTitle}>Gestão de Carteiras</Text>
+            <Text style={styles.mainSubtitle}>
+              Cadastre suas contas bancárias, cartões e carteiras para organizar seus lançamentos.
+            </Text>
 
-          {/* Botão de Adicionar Nova Conta */}
-          {!isFormOpen && (
-            <TouchableOpacity
-              style={styles.newAccountBtn}
-              activeOpacity={0.8}
-              onPress={handleOpenCreate}>
-              <Text style={styles.newAccountBtnIcon}>＋</Text>
-              <Text style={styles.newAccountBtnText}>NOVA CONTA / CARTEIRA</Text>
-            </TouchableOpacity>
-          )}
+            {walletLimit !== null ? (
+              <TouchableOpacity
+                style={[styles.quotaBanner, isAtWalletLimit && styles.quotaBannerFull]}
+                activeOpacity={0.8}
+                onPress={() => setIsUpgradeModalOpen(true)}>
+                <View style={styles.quotaBannerLeft}>
+                  <Text style={styles.quotaBannerTitle}>
+                    {isAtWalletLimit
+                      ? `Limite de ${walletLimit} carteiras atingido (Plano Free)`
+                      : `${accounts.length} de ${walletLimit} carteiras usadas no Plano Free`}
+                  </Text>
+                  <Text style={styles.quotaBannerSub}>
+                    Faça upgrade para Pro ou Ultra e tenha carteiras ilimitadas.
+                  </Text>
+                </View>
+                <Text style={styles.quotaBannerAction}>UPGRADE</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            {/* Botão de Adicionar Nova Conta */}
+            {!isFormOpen && (
+              <TouchableOpacity
+                style={[styles.newAccountBtn, isAtWalletLimit && styles.newAccountBtnLocked]}
+                activeOpacity={0.8}
+                onPress={handleOpenCreate}>
+                <Text style={[styles.newAccountBtnIcon, isAtWalletLimit && styles.newAccountBtnLockedText]}>
+                  {isAtWalletLimit ? '🔒' : '＋'}
+                </Text>
+                <Text style={[styles.newAccountBtnText, isAtWalletLimit && styles.newAccountBtnLockedText]}>
+                  {isAtWalletLimit ? 'DESBLOQUEAR CARTEIRAS ILIMITADAS' : 'NOVA CONTA / CARTEIRA'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
           {/* Formulário de Criação/Edição */}
           {isFormOpen && (
@@ -317,7 +369,8 @@ export default function ManageAccountsModal({ visible, onClose }: ManageAccounts
 
           {/* Lista de Contas */}
           <Text style={styles.sectionHeader}>
-            SUAS CONTAS CADASTRADAS ({accounts.length})
+            SUAS CONTAS CADASTRADAS ({accounts.length}
+            {walletLimit !== null ? ` / ${walletLimit}` : ''})
           </Text>
 
           <ScrollView
@@ -388,6 +441,14 @@ export default function ManageAccountsModal({ visible, onClose }: ManageAccounts
         </View>
       </KeyboardAvoidingView>
     </Modal>
+
+    <UpgradePlanModal
+      visible={isUpgradeModalOpen}
+      reason="wallet_limit"
+      highlightedPlan="pro"
+      onClose={() => setIsUpgradeModalOpen(false)}
+    />
+    </>
   );
 }
 
@@ -414,11 +475,64 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
   },
+  headerLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   headerLabel: {
     color: Colors.primary,
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 1.2,
+  },
+  quotaBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: Colors.brandDeepPurpleCard,
+    borderColor: Colors.brandDeepPurpleBorder,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  quotaBannerFull: {
+    backgroundColor: Colors.brandDeepPurple,
+    borderColor: Colors.neonBorder,
+  },
+  quotaBannerLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  quotaBannerTitle: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  quotaBannerSub: {
+    color: '#cbd5e1',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  quotaBannerAction: {
+    color: '#0c0714',
+    backgroundColor: Colors.neon,
+    fontSize: 10,
+    fontWeight: '900',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  newAccountBtnLocked: {
+    backgroundColor: Colors.neonSoft,
+    borderColor: Colors.neonBorder,
+  },
+  newAccountBtnLockedText: {
+    color: Colors.neon,
   },
   closeCircle: {
     width: 28,

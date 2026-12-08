@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import {
   adminService,
   type HealthMetrics,
@@ -38,6 +39,7 @@ function formatLatency(value: number | null): string {
 
 export default function AdminDashboardScreen({ onClose }: AdminDashboardScreenProps) {
   const { user } = useAuth();
+  const { isAdmin } = useSubscription();
   const [overview, setOverview] = useState<SystemOverview>(emptyOverview);
   const [health, setHealth] = useState<HealthMetrics>(emptyHealth);
   const [localHealth, setLocalHealth] = useState<LocalDeviceHealth>(emptyLocalHealth);
@@ -45,7 +47,7 @@ export default function AdminDashboardScreen({ onClose }: AdminDashboardScreenPr
   const [errorMessage, setErrorMessage] = useState('');
 
   const loadMetrics = useCallback(async () => {
-    if (!user || user.role !== 'admin') {
+    if (!user || !isAdmin) {
       return;
     }
 
@@ -74,7 +76,7 @@ export default function AdminDashboardScreen({ onClose }: AdminDashboardScreenPr
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, isAdmin]);
 
   useEffect(() => {
     loadMetrics();
@@ -90,7 +92,7 @@ export default function AdminDashboardScreen({ onClose }: AdminDashboardScreenPr
     );
   };
 
-  if (user?.role !== 'admin') {
+  if (!isAdmin) {
     return (
       <View style={styles.deniedContainer}>
         <Text style={styles.deniedTitle}>Acesso restrito</Text>

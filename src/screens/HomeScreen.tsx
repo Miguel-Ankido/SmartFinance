@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image } from 'react-native';
 import Svg, { Rect, Text as SvgText } from 'react-native-svg';
 import { Colors } from '../theme/colors';
@@ -10,6 +11,8 @@ import WeeklyOutflowDetailModal from '../components/WeeklyOutflowDetailModal';
 import { NotificationPermissionCard } from '../components/NotificationPermissionCard';
 import { AppAlertsModal } from '../components/AppAlertsModal';
 import { NotificationPreferencesModal } from '../components/NotificationPreferencesModal';
+import { PlanBadge } from '../components/PlanBadge';
+import { UpgradePlanModal } from '../components/UpgradePlanModal';
 import { isImageAvatarUri } from '../utils/profileBudgetUtils';
 import { isFutureInstallment } from '../utils/installmentUtils';
 
@@ -22,6 +25,7 @@ const formatCompact = (value: number): string => {
 
 export default function HomeScreen({ navigation }: any) {
   const { user } = useAuth();
+  const { effectivePlan } = useSubscription();
   const {
     totalBalance,
     totalIncome,
@@ -39,6 +43,7 @@ export default function HomeScreen({ navigation }: any) {
   const [isWeeklyModalOpen, setIsWeeklyModalOpen] = useState(false);
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
   const [isPrefsModalOpen, setIsPrefsModalOpen] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
 
   useEffect(() => {
@@ -58,9 +63,18 @@ export default function HomeScreen({ navigation }: any) {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.header}>
-        <View>
-          <Text style={styles.welcomeLabel}>BEM-VINDO</Text>
-          <Text style={styles.userName}>Olá, {firstName}</Text>
+        <View style={styles.headerLeft}>
+          <View style={styles.welcomeRow}>
+            <Text style={styles.welcomeLabel}>BEM-VINDO</Text>
+            <PlanBadge
+              plan={effectivePlan}
+              size="sm"
+              onPress={() => setIsUpgradeModalOpen(true)}
+            />
+          </View>
+          <Text style={styles.userName} numberOfLines={1}>
+            Olá, {firstName}
+          </Text>
         </View>
         <View style={styles.headerRight}>
           <TouchableOpacity
@@ -313,6 +327,11 @@ export default function HomeScreen({ navigation }: any) {
         visible={isPrefsModalOpen}
         onClose={() => setIsPrefsModalOpen(false)}
       />
+      <UpgradePlanModal
+        visible={isUpgradeModalOpen}
+        reason="general"
+        onClose={() => setIsUpgradeModalOpen(false)}
+      />
     </ScrollView>
   );
 }
@@ -326,7 +345,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 20,
     marginTop: 10,
+    gap: 10,
   },
+  headerLeft: { flex: 1, minWidth: 0 },
+  welcomeRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   welcomeLabel: { color: Colors.textSecondary, fontSize: 11, fontWeight: '600', letterSpacing: 1 },
   userName: { color: Colors.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 2 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },

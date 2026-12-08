@@ -71,7 +71,12 @@ export default function TransactionDetailModal({ transaction, onClose }: Transac
           {/* Cartão centrado que absorve os toques internos */}
           <View style={styles.card} onStartShouldSetResponder={() => true}>
             <View style={styles.topRow}>
-              <Text style={styles.tagBank}>{currentTx.bankName.toUpperCase()}</Text>
+              <View style={styles.topTagsRow}>
+                <Text style={styles.tagBank}>{currentTx.bankName.toUpperCase()}</Text>
+                {currentTx.isBusiness ? (
+                  <Text style={styles.tagBusiness}>PJ / MEI</Text>
+                ) : null}
+              </View>
               <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
                 <Text style={styles.closeBtnText}>✕</Text>
               </TouchableOpacity>
@@ -117,6 +122,13 @@ export default function TransactionDetailModal({ transaction, onClose }: Transac
               <Text style={styles.label}>Instituição</Text>
               <Text style={[styles.value, { color: Colors.primary }]}>{currentTx.bankName}</Text>
             </View>
+
+            {currentTx.isBusiness ? (
+              <View style={styles.infoRow}>
+                <Text style={styles.label}>Perfil</Text>
+                <Text style={[styles.value, { color: Colors.neon }]}>Empresarial (PJ / MEI)</Text>
+              </View>
+            ) : null}
 
             {currentTx.installmentTotal && currentTx.installmentTotal > 1 ? (
               <View style={styles.infoRow}>
@@ -191,6 +203,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  topTagsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   tagBank: {
     color: Colors.primary,
     backgroundColor: Colors.primaryMuted,
@@ -200,6 +213,18 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.5,
+  },
+  tagBusiness: {
+    color: Colors.neon,
+    backgroundColor: Colors.neonSoft,
+    borderColor: Colors.neonBorder,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.6,
   },
   closeBtn: {
     width: 26,

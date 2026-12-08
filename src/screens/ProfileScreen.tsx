@@ -4,6 +4,12 @@ import { type NavigationProp, useNavigation } from '@react-navigation/native';
 import { Colors } from '../theme/colors';
 import { useAuth } from '../context/AuthContext';
 import { useFinance } from '../context/FinanceContext';
+import { useSubscription } from '../context/SubscriptionContext';
+import {
+  PLAN_CONFIG,
+  formatPlanSourceLabel,
+  formatPlanValidity,
+} from '../lib/plans';
 import { MonitoredBank } from '../types/finance';
 import type { RootStackParamList } from '../types/navigation';
 import ManageBanksModal from '../components/ManageBanksModal';
@@ -13,6 +19,8 @@ import EditProfileModal from '../components/EditProfileModal';
 import { NotificationDiagnosticsModal } from '../components/NotificationDiagnosticsModal';
 import { NotificationPreferencesModal } from '../components/NotificationPreferencesModal';
 import { AppAlertsModal } from '../components/AppAlertsModal';
+import { PlanBadge } from '../components/PlanBadge';
+import { UpgradePlanModal } from '../components/UpgradePlanModal';
 import {
   loadAndSyncMonitoredBanks,
   saveAndSyncMonitoredBanks,
@@ -24,7 +32,14 @@ const { NotificationModule } = NativeModules;
 export default function ProfileScreen() {
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const { user, logout, resetOnboarding } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  const {
+    effectivePlan,
+    subscription,
+    isExpired,
+    isAdmin,
+    isOfflineFallback,
+    walletLimit,
+  } = useSubscription();
   const {
     hasPermission,
     isServiceConnected,
@@ -45,6 +60,7 @@ export default function ProfileScreen() {
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isAlertPrefsOpen, setIsAlertPrefsOpen] = useState(false);
   const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
 
   const loadMonitoredBanks = useCallback(async () => {
     try {
@@ -152,12 +168,50 @@ export default function ProfileScreen() {
           </View>
         ) : null}
 
-        <View style={styles.memberBadge}>
-          <Text style={styles.memberBadgeText}>Membro desde {memberSince}</Text>
+        <View style={styles.planBadgesRow}>
+          <PlanBadge
+            plan={effectivePlan}
+            size="md"
+            onPress={() => setIsUpgradeModalOpen(true)}
+          />
+          <View style={styles.memberBadge}>
+            <Text style={styles.memberBadgeText}>Membro desde {memberSince}</Text>
+          </View>
         </View>
       </View>
 
-      {user?.role === 'admin' ? (
+      {/* Card de Assinatura e Plano Atual */}
+      <TouchableOpacity
+        style={styles.planCard}
+        activeOpacity={0.82}
+        onPress={() => setIsUpgradeModalOpen(true)}>
+        <View style={styles.planCardLeft}>
+          <View style={styles.planCardTitleRow}>
+            <Text style={styles.planCardTitle}>{PLAN_CONFIG[effectivePlan].name}</Text>
+            <PlanBadge plan={effectivePlan} size="sm" />
+          </View>
+          <Text style={styles.planCardSubtitle}>
+            {formatPlanSourceLabel(subscription?.planSource ?? 'free')}
+            {' • '}
+            {formatPlanValidity(
+              subscription?.planTier ?? 'free',
+              subscription?.planExpiresAt,
+              isExpired,
+            )}
+            {isOfflineFallback ? ' • Cache offline' : ''}
+          </Text>
+          {subscription?.grantedNote ? (
+            <Text style={styles.planCardNote}>Nota: {subscription.grantedNote}</Text>
+          ) : null}
+        </View>
+        <View style={styles.planCardCta}>
+          <Text style={styles.planCardCtaText}>
+            {effectivePlan === 'ultra' ? 'DETALHES' : 'PLANOS'}
+          </Text>
+        </View>
+      </TouchableOpacity>
+
+      {isAdmin ? (
         <TouchableOpacity
           style={styles.adminCard}
           activeOpacity={0.8}
@@ -349,9 +403,12 @@ export default function ProfileScreen() {
             {accounts.length === 0
               ? 'Nenhuma conta cadastrada'
               : `${accounts.length} ${accounts.length === 1 ? 'conta ativa' : 'contas ativas'}`}
+            {walletLimit !== null ? ` • Limite Free: ${accounts.length}/${walletLimit}` : ' • Ilimitado'}
           </Text>
         </View>
-        <Text style={styles.optionValueText}>{accounts.length}</Text>
+        <Text style={styles.optionValueText}>
+          {walletLimit !== null ? `${accounts.length}/${walletLimit}` : accounts.length}
+        </Text>
       </TouchableOpacity>
 
       {/* Armazenamento Local */}
@@ -434,6 +491,12 @@ export default function ProfileScreen() {
         visible={isAlertsModalOpen}
         onClose={() => setIsAlertsModalOpen(false)}
         onOpenPreferences={() => setIsAlertPrefsOpen(true)}
+      />
+
+      <UpgradePlanModal
+        visible={isUpgradeModalOpen}
+        reason="general"
+        onClose={() => setIsUpgradeModalOpen(false)}
       />
     </ScrollView>
   );
@@ -525,12 +588,48 @@ const styles = StyleSheet.create({
   adminTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: '700' },
   adminSubtitle: { color: Colors.textSecondary, fontSize: 11, marginTop: 4 },
   adminAction: { color: Colors.background, backgroundColor: Colors.primary, fontSize: 10, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  planBadgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+  },
+  planCard: {
+    backgroundColor: Colors.brandDeepPurple,
+    padding: 16,
+    borderRadius: 16,
+    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: Colors.neonBorder,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  planCardLeft: { flex: 1, minWidth: 0 },
+  planCardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  planCardTitle: { color: '#ffffff', fontSize: 15, fontWeight: '900' },
+  planCardSubtitle: { color: '#cbd5e1', fontSize: 11, marginTop: 4, lineHeight: 16 },
+  planCardNote: { color: Colors.neon, fontSize: 11, fontWeight: '700', marginTop: 3 },
+  planCardCta: {
+    backgroundColor: Colors.neon,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  planCardCtaText: {
+    color: '#0c0714',
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
   memberBadge: {
     backgroundColor: Colors.surface,
     paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 12,
-    marginTop: 12,
     borderWidth: 1,
     borderColor: Colors.border,
   },

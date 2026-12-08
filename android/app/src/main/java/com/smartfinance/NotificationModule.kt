@@ -426,6 +426,12 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
                 txMap.getDouble("installment_total_amount")
             } else null
 
+            val isBusiness = if (txMap.hasKey("isBusiness") && !txMap.isNull("isBusiness")) {
+                txMap.getBoolean("isBusiness")
+            } else if (txMap.hasKey("is_business") && !txMap.isNull("is_business")) {
+                txMap.getBoolean("is_business")
+            } else false
+
             val success = db.insertTransaction(
                 id = txMap.getString("id") ?: UUID.randomUUID().toString(),
                 userId = userId,
@@ -444,6 +450,7 @@ class NotificationModule(private val reactContext: ReactApplicationContext) :
                 installmentNumber = installmentNumber,
                 installmentTotal = installmentTotal,
                 installmentTotalAmount = installmentTotalAmount,
+                isBusiness = isBusiness,
             )
             promise.resolve(success)
         } catch (e: Exception) {

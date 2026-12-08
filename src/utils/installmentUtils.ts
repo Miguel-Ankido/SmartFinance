@@ -80,6 +80,7 @@ export interface BuildInstallmentsParams {
   bankName: string;
   paymentMethod?: 'PIX' | 'DEBIT' | 'CREDIT' | 'TRANSFER' | 'CASH';
   note?: string;
+  isBusiness?: boolean;
   generateId: () => string;
 }
 
@@ -106,6 +107,7 @@ export function buildInstallmentTransactions(params: BuildInstallmentsParams): T
       category: params.category,
       bankName: params.bankName,
       note: params.note,
+      isBusiness: Boolean(params.isBusiness),
       installmentGroupId: params.groupId,
       installmentNumber,
       installmentTotal: count,

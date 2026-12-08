@@ -18,6 +18,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { FinanceProvider } from './src/context/FinanceContext';
+import { SubscriptionProvider, useSubscription } from './src/context/SubscriptionContext';
 import { Colors } from './src/theme/colors';
 import { loadAndSyncMonitoredBanks } from './src/services/bankMonitorService';
 
@@ -156,6 +157,7 @@ function SwipeableTabNavigator() {
 
 function RootNavigator() {
   const { user, isLoading, hasCompletedOnboarding, isPasswordRecovery } = useAuth();
+  const { isAdmin } = useSubscription();
   const [showSplash, setShowSplash] = useState(true);
 
   useEffect(() => {
@@ -194,7 +196,7 @@ function RootNavigator() {
         ) : (
           <>
             <RootStack.Screen name="MainTabs" component={SwipeableTabNavigator} />
-            {user.role === 'admin' ? (
+            {isAdmin ? (
               <RootStack.Screen name="AdminDashboard">
                 {({ navigation }) => <AdminDashboardScreen onClose={() => navigation.goBack()} />}
               </RootStack.Screen>
@@ -213,10 +215,12 @@ export default function App(): React.JSX.Element {
 
   return (
     <AuthProvider>
-      <NavigationContainer>
-        <StatusBar barStyle="light-content" />
-        <RootNavigator />
-      </NavigationContainer>
+      <SubscriptionProvider>
+        <NavigationContainer>
+          <StatusBar barStyle="light-content" />
+          <RootNavigator />
+        </NavigationContainer>
+      </SubscriptionProvider>
     </AuthProvider>
   );
 }

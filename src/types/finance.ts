@@ -60,6 +60,7 @@ export interface Transaction {
   category: CategoryId;
   bankName: string;
   note?: string;
+  isBusiness?: boolean;
   installmentGroupId?: string;
   installmentNumber?: number;
   installmentTotal?: number;

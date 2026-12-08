@@ -26,7 +26,6 @@ import {
 import {
   buildInstallmentTransactions,
   isFutureInstallment,
-  splitInstallmentAmounts,
   stripInstallmentSuffix,
   summarizeInstallmentPlans,
 } from '../utils/installmentUtils';
@@ -58,6 +57,7 @@ export interface NewTransactionInput {
   accountId?: string;
   paymentMethod?: PaymentMethod;
   note?: string;
+  isBusiness?: boolean;
   timestamp?: number;
   installmentCount?: number;
   firstInstallmentTimestamp?: number;
@@ -229,6 +229,7 @@ const fromRemoteDbTransaction = (dbTx: DbTransaction): Transaction => {
     category: normalizeCategoryId(dbTx.category_id, dbTx.type),
     bankName,
     note,
+    isBusiness: dbTx.is_business === true,
     installmentGroupId: dbTx.installment_group_id ?? installment?.groupId,
     installmentNumber: dbTx.installment_number ?? installment?.number,
     installmentTotal: dbTx.installment_total ?? installment?.total,
@@ -300,7 +301,7 @@ const mapToDbTransaction = (tx: Transaction, userId: string, isDeleted = false):
     merchant: tx.title || 'Transação',
     description: encodeBankDescription(tx.bankName, tx.note, installmentMeta),
     date: isoDate,
-    is_business: false,
+    is_business: Boolean(tx.isBusiness),
     installment_group_id: tx.installmentGroupId,
     installment_number: tx.installmentNumber,
     installment_total: tx.installmentTotal,
@@ -1038,6 +1039,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           bankName: data.bankName,
           paymentMethod: data.paymentMethod || 'CREDIT',
           note: data.note,
+          isBusiness: Boolean(data.isBusiness),
           generateId: generateUuid,
         });
 
@@ -1069,6 +1071,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         category: data.category,
         bankName: data.bankName,
         note: data.note,
+        isBusiness: Boolean(data.isBusiness),
         timestamp: now,
         timeFormatted: new Date(now).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
         dateFormatted: new Date(now).toLocaleDateString('pt-BR'),
@@ -1118,6 +1121,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         bankName: tx.bankName,
         paymentMethod: tx.paymentMethod || 'CREDIT',
         note: tx.note,
+        isBusiness: Boolean(tx.isBusiness),
         generateId: generateUuid,
       });
 
